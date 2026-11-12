@@ -1,0 +1,14 @@
+{
+  "name": "app-finanzas",
+  "version": "1.0.0",
+  "description": "App de finanzas personales con registro por voz, texto natural e IA",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "firebase-admin": "^14.5.1"
+  }
+}

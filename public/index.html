@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Finanzas</title>
+  <meta name="description" content="Finanzas personales con registro por voz, texto natural e IA">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f2f2f7">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/bolsillo-logo-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="/bolsillo-logo-192.png">
+  <link rel="stylesheet" href="/styles.css">
+  <script>
+    // Aplica el tema guardado antes de pintar para evitar el destello
+    try { const t = localStorage.getItem('tema'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch {}
+  </script>
+</head>
+<body>
+  <div class="app" id="app">
+    <nav class="nav" id="nav" aria-label="Secciones"></nav>
+    <main class="main" id="main" tabindex="-1"><p class="muted pad">Cargando…</p></main>
+  </div>
+  <dialog id="dialog" class="dialog"></dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <div id="tip" class="tip" hidden></div>
+  <input type="file" id="csv-file" accept=".csv,text/csv" hidden>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

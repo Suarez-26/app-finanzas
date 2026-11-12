@@ -1,0 +1,869 @@
+// Servidor de la app de finanzas: API JSON + archivos estáticos + webhooks.
+// Sin framework: solo módulos nativos de Node (>= 20).
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { localStore, realtimeStore } from './lib/storage.js';
+
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+try { process.loadEnvFile(path.join(ROOT, '.env')); } catch { /* .env es opcional */ }
+
+const { parseText, categorize, isoDate, norm, EXPENSE_CATEGORIES, INCOME_CATEGORIES } = await import('./lib/parser.js');
+const { parseWithAI, askAI, aiProviderName } = await import('./lib/ai.js');
+
+const PORT = Number(process.env.PORT) || 3000;
+const HOST = process.env.HOST || '127.0.0.1';
+const DATA_DIR = process.env.DATA_DIR || path.join(ROOT, 'data');
+const DB_FILE = path.join(DATA_DIR, 'db.json');
+const PUBLIC = path.join(ROOT, 'public');
+const firebase = process.env.DATA_BACKEND === 'firebase';
+if (process.env.DATA_BACKEND && !['local', 'firebase'].includes(process.env.DATA_BACKEND)) throw new Error('DATA_BACKEND inválido');
+const loopback = ['127.0.0.1', 'localhost', '::1'].includes(HOST);
+const appOrigin = new URL(process.env.APP_ORIGIN || `http://localhost:${PORT}`);
+if (appOrigin.href !== appOrigin.origin + '/') throw new Error('APP_ORIGIN debe contener solo el esquema, host y puerto');
+if (!loopback && (!firebase || appOrigin.protocol !== 'https:')) throw new Error('El acceso por red requiere Firebase y APP_ORIGIN con HTTPS');
+if (appOrigin.protocol !== 'https:' && (!loopback || !['localhost', '127.0.0.1', '[::1]'].includes(appOrigin.hostname))) throw new Error('APP_ORIGIN debe usar HTTPS fuera de localhost');
+if (!firebase && appOrigin.protocol === 'https:') throw new Error('El acceso mediante proxy HTTPS requiere el modo Firebase');
+const ownerUid = process.env.FIREBASE_OWNER_UID;
+const webKey = process.env.FIREBASE_WEB_API_KEY;
+let auth;
+let store = localStore(DB_FILE);
+if (firebase) {
+  const { FIREBASE_PROJECT_ID, FIREBASE_DATABASE_URL } = process.env;
+  if (!FIREBASE_PROJECT_ID || !FIREBASE_DATABASE_URL || !ownerUid || !webKey) throw new Error('Completa las cuatro variables FIREBASE_* indicadas en .env.example');
+  const database = new URL(FIREBASE_DATABASE_URL);
+  if (database.protocol !== 'https:' || !/\.(firebaseio\.com|firebasedatabase\.app)$/.test(database.hostname) || database.username || database.password || database.port || database.pathname !== '/' || database.search || database.hash) throw new Error('FIREBASE_DATABASE_URL debe ser la URL raíz oficial de Realtime Database');
+  const { initializeApp, applicationDefault } = await import('firebase-admin/app');
+  const { getAuth } = await import('firebase-admin/auth');
+  const credential = applicationDefault();
+  auth = getAuth(initializeApp({ projectId: FIREBASE_PROJECT_ID, credential }));
+  store = realtimeStore(new URL('/finanzas/v1.json', database), async () => (await credential.getAccessToken()).access_token);
+}
+
+// ---------- Almacenamiento ----------
+
+const uid = () => crypto.randomBytes(8).toString('hex');
+const DEFAULT_WIDGETS = ['resumen', 'categorias', 'tendencia', 'presupuestos', 'recientes', 'recurrentes'];
+
+function freshDb() {
+  return {
+    settings: { baseCurrency: 'COP', theme: 'auto', token: crypto.randomBytes(18).toString('base64url'), widgets: DEFAULT_WIDGETS },
+    transactions: [],
+    budgets: {},
+    recurring: [],
+    lists: [],
+    rates: null,
+  };
+}
+
+function hydrate(saved) {
+  const initial = freshDb();
+  if (!saved || !Array.isArray(saved.transactions) || !Array.isArray(saved.recurring) ||
+      !Array.isArray(saved.lists) || !saved.settings || !saved.budgets) throw new Error('El archivo de datos no tiene el formato de Finanzas');
+  return { ...initial, ...saved, settings: { ...initial.settings, ...saved.settings } };
+}
+
+const existing = await store.load();
+const importFile = process.env.FINANZAS_RESTORE_FILE;
+if (importFile && existing) throw new Error('La restauración solo se permite si el destino está vacío. Quita FINANZAS_RESTORE_FILE para iniciar.');
+const imported = importFile ? JSON.parse(fs.readFileSync(importFile, 'utf8')) : null;
+let db = existing ? hydrate(existing) : imported ? hydrate(imported.format === 'finanzas-backup-v1' ? imported.data : imported) : freshDb();
+if (!existing) await store.save(db);
+
+let dirty = false;
+function save() { dirty = true; }
+let pending = Promise.resolve();
+function operation(fn) {
+  const task = pending.then(async () => {
+    if (store.needsLoad) db = hydrate(await store.load());
+    const before = structuredClone(db);
+    dirty = false;
+    try {
+      const result = await fn();
+      if (dirty) await store.save(db);
+      return result;
+    } catch (e) {
+      db = before;
+      if (e.status === 409) {
+        const latest = await store.load();
+        if (latest) db = hydrate(latest);
+      }
+      throw e;
+    }
+  });
+  pending = task.catch(() => {});
+  return task;
+}
+
+// ---------- Monedas ----------
+
+// Tasas de respaldo aproximadas (por 1 USD); se usan solo si no hay conexión.
+const FALLBACK_RATES = { USD: 1, COP: 4000, EUR: 0.92, MXN: 18, PEN: 3.7, BRL: 5.5, GBP: 0.78, ARS: 1000, CLP: 950 };
+const ZERO_DECIMAL = new Set(['COP', 'CLP', 'ARS', 'JPY', 'PYG']);
+
+async function getRates() {
+  const fresh = db.rates && db.rates.live && Date.now() - db.rates.fetchedAt < 12 * 3600e3;
+  if (fresh) return db.rates;
+  try {
+    const r = await fetch('https://open.er-api.com/v6/latest/USD', { signal: AbortSignal.timeout(5000) });
+    const j = await r.json();
+    if (j.result !== 'success') throw new Error('respuesta inválida');
+    db.rates = { rates: j.rates, fetchedAt: Date.now(), live: true };
+    save();
+  } catch {
+    if (!db.rates) db.rates = { rates: FALLBACK_RATES, fetchedAt: Date.now(), live: false };
+  }
+  return db.rates;
+}
+
+async function convert(amount, from, to) {
+  if (from === to) return amount;
+  const { rates } = await getRates();
+  if (!rates[from] || !rates[to]) throw httpError(400, `Moneda no soportada: ${rates[from] ? to : from}`);
+  return (amount / rates[from]) * rates[to];
+}
+
+const fmt = (n, cur = db.settings.baseCurrency) =>
+  new Intl.NumberFormat('es-CO', { style: 'currency', currency: cur, maximumFractionDigits: ZERO_DECIMAL.has(cur) ? 0 : 2 }).format(n);
+
+// ---------- Dominio ----------
+
+function httpError(status, message) { const e = new Error(message); e.status = status; return e; }
+const validDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s)) && new Date(s).toISOString().slice(0, 10) === s;
+const cleanTags = (tags) => [...new Set((Array.isArray(tags) ? tags : String(tags || '').split(/[\s,]+/))
+  .map((t) => String(t).replace(/^#/, '').trim().toLowerCase()).filter(Boolean))].slice(0, 10);
+
+async function buildTx(input, source = 'manual') {
+  const amount = Number(input.amount);
+  if (!Number.isFinite(amount) || amount <= 0) throw httpError(400, 'El monto debe ser un número mayor que cero');
+  const type = input.type === 'income' ? 'income' : 'expense';
+  const currency = String(input.currency || db.settings.baseCurrency).toUpperCase();
+  const description = String(input.description || '').trim().slice(0, 120);
+  const cats = type === 'income' ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+  const category = cats.includes(input.category) ? input.category : categorize(description, type);
+  return {
+    id: uid(),
+    type,
+    amount,
+    currency,
+    amountBase: Math.round((await convert(amount, currency, db.settings.baseCurrency)) * 100) / 100,
+    description: description || category,
+    category,
+    date: validDate(input.date) ? input.date : isoDate(new Date()),
+    tags: cleanTags(input.tags),
+    source: input.source || source,
+    createdAt: new Date().toISOString(),
+  };
+}
+
+async function addTransactions(items, source) {
+  const built = [];
+  for (const it of items) built.push(await buildTx(it, source));
+  db.transactions.push(...built);
+  save();
+  return built;
+}
+
+function advance(date, frequency, anchor = date) {
+  const [y, m, d] = date.split('-').map(Number);
+  if (frequency === 'daily') return isoDate(new Date(y, m - 1, d + 1));
+  if (frequency === 'weekly') return isoDate(new Date(y, m - 1, d + 7));
+  const targetYear = frequency === 'yearly' ? y + 1 : y;
+  const targetMonth = frequency === 'yearly' ? m - 1 : m;
+  const last = new Date(targetYear, targetMonth + 1, 0).getDate();
+  return isoDate(new Date(targetYear, targetMonth, Math.min(Number(anchor.slice(8)), last)));
+}
+
+/** Genera los movimientos recurrentes vencidos hasta hoy. */
+async function runRecurring(rules = db.recurring) {
+  const today = isoDate(new Date());
+  let created = 0;
+  for (const r of rules) {
+    // Older records did not store their original day; recover it from the first occurrence.
+    if (!r.anchorDate) {
+      r.anchorDate = db.transactions.filter((t) => t.recurringId === r.id && validDate(t.date))
+        .reduce((first, t) => t.date < first ? t.date : first, r.nextDate);
+      if (r.frequency === 'monthly' || r.frequency === 'yearly') {
+        const [y, nextMonth] = r.nextDate.split('-').map(Number);
+        const m = r.frequency === 'yearly' ? Number(r.anchorDate.slice(5, 7)) : nextMonth;
+        r.nextDate = isoDate(new Date(y, m - 1, Math.min(Number(r.anchorDate.slice(8)), new Date(y, m, 0).getDate())));
+      }
+      save();
+    }
+    let guard = 0;
+    while (r.active && r.nextDate <= today && guard++ < 400) {
+      const tx = await buildTx({ ...r, date: r.nextDate }, 'recurrente');
+      tx.recurringId = r.id;
+      db.transactions.push(tx);
+      r.nextDate = advance(r.nextDate, r.frequency, r.anchorDate);
+      created++;
+    }
+  }
+  if (created) save();
+  return created;
+}
+
+const chatDrafts = new Map();
+const CHAT_DRAFT_TTL = 15 * 60 * 1000;
+
+function stageChatDraft(proposal, snapshot, today) {
+  const date = isoDate(today);
+  const baseCurrency = snapshot.settings.baseCurrency;
+  const draft = { action: proposal.action, baseCurrency };
+  const positive = (amount) => typeof amount === 'number' && Number.isFinite(amount) && amount > 0 && amount <= Number.MAX_SAFE_INTEGER / 100;
+  if (draft.action === 'budget') {
+    if (!Array.isArray(proposal.budgets) || !proposal.budgets.length || proposal.budgets.length > EXPENSE_CATEGORIES.length) return null;
+    const categories = new Set();
+    draft.budgets = [];
+    for (const row of proposal.budgets) {
+      if (!EXPENSE_CATEGORIES.includes(row?.category) || !positive(row.amount) || categories.has(row.category)) return null;
+      categories.add(row.category);
+      draft.budgets.push({ category: row.category, amount: row.amount, previous: snapshot.budgets[row.category] ?? null });
+    }
+  } else {
+    if (!Array.isArray(proposal.items) || !proposal.items.length || proposal.items.length > 10) return null;
+    if (draft.action === 'recurring' && proposal.items.length !== 1) return null;
+    draft.items = [];
+    for (const row of proposal.items) {
+      const description = typeof row?.description === 'string' ? row.description.trim().slice(0, 120) : '';
+      const currency = typeof row?.currency === 'string' ? row.currency.trim().toUpperCase() || baseCurrency : baseCurrency;
+      if (!description || !positive(row.amount) || !Object.hasOwn(FALLBACK_RATES, currency)) return null;
+      const category = EXPENSE_CATEGORIES.includes(row.category) ? row.category : categorize(description, 'expense');
+      if (draft.action === 'recurring') {
+        if (!['daily', 'weekly', 'monthly', 'yearly'].includes(row.frequency) || !validDate(row.date) || row.date < date) return null;
+        draft.items.push({ description, amount: row.amount, currency, category, date: row.date, frequency: row.frequency, recordToday: row.date === date });
+      } else {
+        if (row.date && !validDate(row.date)) return null;
+        draft.items.push({ description, amount: row.amount, currency, category, date: row.date || date });
+      }
+    }
+  }
+  for (const [id, entry] of chatDrafts) {
+    if (!entry.busy && entry.expires <= Date.now()) chatDrafts.delete(id);
+  }
+  if (chatDrafts.size >= 100) return null;
+  const id = crypto.randomBytes(20).toString('hex');
+  chatDrafts.set(id, { draft, expires: Date.now() + CHAT_DRAFT_TTL, busy: false });
+  return { id, ...draft };
+}
+
+async function decideChatDraft(id, decision) {
+  const entry = chatDrafts.get(id);
+  if (!entry || entry.expires <= Date.now()) throw httpError(404, 'La propuesta ya no está disponible. Pide una nueva si aún la necesitas.');
+  if (entry.busy) throw httpError(409, 'La propuesta se está guardando. Espera el resultado.');
+  if (decision === 'discard') {
+    chatDrafts.delete(id);
+    return;
+  }
+  entry.busy = true;
+  try {
+    await operation(async () => {
+      const { draft } = entry;
+      if (entry.expires <= Date.now()) throw httpError(404, 'La propuesta venció. Pide una nueva.');
+      if (db.settings.baseCurrency !== draft.baseCurrency) throw httpError(409, 'Cambió la moneda principal. Pide una propuesta nueva.');
+      if (draft.action === 'budget') {
+        const stale = draft.budgets.some(row => {
+          const current = db.budgets[row.category] ?? null;
+          return current !== row.previous && current !== row.amount;
+        });
+        if (stale) throw httpError(409, 'Cambió uno de esos presupuestos. Pide una propuesta nueva.');
+        for (const row of draft.budgets) db.budgets[row.category] = row.amount;
+      } else if (draft.action === 'recurring') {
+        if (db.recurring.some(r => r.id === id)) return;
+        const item = draft.items[0];
+        const today = isoDate(new Date());
+        if (item.date < today || item.recordToday !== (item.date === today)) throw httpError(409, 'Cambió el día de registro. Pide una propuesta nueva.');
+        const rule = {
+          id, description: item.description, amount: item.amount, currency: item.currency, category: item.category,
+          type: 'expense', tags: [], frequency: item.frequency, nextDate: item.date, anchorDate: item.date, active: true,
+        };
+        db.recurring.push(rule);
+        await runRecurring([rule]);
+      } else {
+        for (const [index, item] of draft.items.entries()) {
+          const txId = id + String(index);
+          if (db.transactions.some(t => t.id === txId)) continue;
+          const tx = await buildTx({ ...item, type: 'expense' }, 'chat');
+          db.transactions.push({ ...tx, id: txId });
+        }
+      }
+      save();
+    });
+    chatDrafts.delete(id);
+  } finally {
+    entry.busy = false;
+  }
+}
+
+function summaryLine(tx) {
+  const sign = tx.type === 'income' ? '+' : '-';
+  return `${sign}${fmt(tx.amount, tx.currency)} ${tx.description} (${tx.category}, ${tx.date})`;
+}
+
+/** Punto común para WhatsApp, notificaciones de Android y Apple Shortcuts. */
+async function ingest(text, source) {
+  const mode = source === 'notificacion' ? 'bank' : 'text';
+  const { items } = await parseWithAI(text, { baseCurrency: db.settings.baseCurrency, mode });
+  if (!items.length) return { saved: [], message: 'No encontré ningún movimiento en el mensaje.' };
+  const saved = await addTransactions(items, source);
+  return { saved, message: `Registrado (${saved.length}):\n` + saved.map(summaryLine).join('\n') };
+}
+
+// ---------- CSV ----------
+
+const CSV_COLUMNS = ['fecha', 'tipo', 'descripcion', 'categoria', 'monto', 'moneda', 'monto_base', 'etiquetas', 'origen'];
+const csvCell = (v) => { const s = String(v ?? ''); return /[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+
+function exportCsv() {
+  const rows = [...db.transactions].sort((a, b) => b.date.localeCompare(a.date)).map((t) =>
+    [t.date, t.type === 'income' ? 'ingreso' : 'gasto', t.description, t.category, t.amount, t.currency, t.amountBase, t.tags.join(' '), t.source].map(csvCell).join(','));
+  return '﻿' + [CSV_COLUMNS.join(','), ...rows].join('\r\n');
+}
+
+function parseCsv(text) {
+  text = text.replace(/^﻿/, '');
+  const firstLine = text.split(/\r?\n/, 1)[0];
+  const delim = (firstLine.match(/;/g) || []).length > (firstLine.match(/,/g) || []).length ? ';' : ',';
+  const rows = [];
+  let row = [], cell = '', quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === '"' && text[i + 1] === '"') { cell += '"'; i++; } else if (ch === '"') quoted = false; else cell += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === delim) { row.push(cell); cell = ''; }
+    else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && text[i + 1] === '\n') i++;
+      row.push(cell); cell = '';
+      if (row.some((c) => c.trim())) rows.push(row);
+      row = [];
+    } else cell += ch;
+  }
+  row.push(cell);
+  if (row.some((c) => c.trim())) rows.push(row);
+  return rows;
+}
+
+const HEADER_ALIASES = {
+  date: ['fecha', 'date', 'dia'],
+  description: ['descripcion', 'description', 'concepto', 'detalle', 'nombre', 'comercio'],
+  amount: ['monto', 'amount', 'valor', 'importe', 'cantidad', 'total'],
+  type: ['tipo', 'type'],
+  category: ['categoria', 'category'],
+  currency: ['moneda', 'currency', 'divisa'],
+  tags: ['etiquetas', 'tags', 'etiqueta'],
+};
+
+function parseCsvAmount(s) {
+  const neg = /^\s*[-(]/.test(s);
+  const clean = s.replace(/[^\d.,]/g, '');
+  if (!clean) return NaN;
+  let n;
+  if (/^\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?$/.test(clean)) {
+    const dec = clean.match(/[.,](\d{1,2})$/);
+    n = Number((dec ? clean.slice(0, dec.index) : clean).replace(/[.,]/g, '') + (dec ? '.' + dec[1] : ''));
+  } else n = Number(clean.replace(',', '.'));
+  return neg ? -n : n;
+}
+
+function parseCsvDate(s) {
+  s = s.trim();
+  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  m = s.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})/);
+  if (m) return `${m[3].length === 2 ? '20' + m[3] : m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  return null;
+}
+
+const movementKey = (t) => JSON.stringify([t.date, t.type, t.amount, t.currency, norm(t.description).trim().replace(/\s+/g, ' ')]);
+
+async function importCsv(text, preview = false) {
+  const rows = parseCsv(text);
+  if (rows.length < 2) throw httpError(400, 'El CSV no tiene filas de datos');
+  const header = rows[0].map((h) => norm(h.trim()).replace(/[^a-z_]/g, ''));
+  const col = {};
+  for (const [field, names] of Object.entries(HEADER_ALIASES)) col[field] = header.findIndex((h) => names.includes(h));
+  if (col.amount < 0) throw httpError(400, 'El CSV necesita una columna de monto (monto, valor, importe o amount)');
+  const data = rows.slice(1);
+  const ownExport = header.includes('monto_base') && header.includes('origen');
+  const parseAmount = (value) => ownExport && /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(value) ? Number(value) : parseCsvAmount(value);
+  const signed = data.some((r) => parseAmount((r[col.amount] || '').trim()) < 0);
+  const items = [];
+  let skipped = 0;
+  for (const r of data) {
+    const get = (f) => (col[f] >= 0 ? (r[col[f]] || '').trim() : '');
+    const raw = parseAmount(get('amount'));
+    if (!Number.isFinite(raw) || raw === 0) { skipped++; continue; }
+    const t = norm(get('type'));
+    const type = t ? (/ingreso|income|abono|credito/.test(t) ? 'income' : 'expense') : signed ? (raw < 0 ? 'expense' : 'income') : 'expense';
+    const date = parseCsvDate(get('date'));
+    if (get('date') && !validDate(date)) { skipped++; continue; }
+    items.push({
+      type, amount: Math.abs(raw), currency: get('currency') || undefined, description: get('description'),
+      category: get('category'), date: date || undefined, tags: get('tags'),
+    });
+  }
+  const counts = new Map();
+  const count = (key) => counts.set(key, (counts.get(key) || 0) + 1);
+  for (const tx of db.transactions) {
+    count(movementKey(tx));
+    if (tx.csvUndatedKey) count(tx.csvUndatedKey);
+  }
+  const additions = [];
+  let duplicates = 0;
+  for (const item of items) {
+    const tx = await buildTx(item, 'csv');
+    const key = item.date ? movementKey(tx) : 'sin-fecha:' + crypto.createHash('sha256').update(movementKey({ ...tx, date: null })).digest('hex');
+    const remaining = counts.get(key) || 0;
+    if (remaining) { counts.set(key, remaining - 1); duplicates++; continue; }
+    if (!item.date) tx.csvUndatedKey = key;
+    additions.push(tx);
+  }
+  if (!preview && additions.length) {
+    db.transactions.push(...additions);
+    save();
+  }
+  return { imported: preview ? 0 : additions.length, pending: additions.length, skipped, duplicates };
+}
+
+// ---------- Datos de ejemplo ----------
+
+async function loadDemo() {
+  if (db.transactions.length || Object.keys(db.budgets).length || db.recurring.length || db.lists.length) {
+    throw httpError(409, 'Los datos de ejemplo solo se cargan cuando no hay datos registrados');
+  }
+  const today = new Date();
+  const day = (offset) => isoDate(new Date(today.getFullYear(), today.getMonth(), today.getDate() - offset));
+  const k = { COP: 1, USD: 1 / 4000, EUR: 1 / 4300, MXN: 1 / 220 }[db.settings.baseCurrency] ?? 1 / 4000;
+  const items = [];
+  const add = (offset, type, amount, description, category, tags = []) =>
+    items.push({ type, amount: Math.max(1, Math.round(amount * k * 100) / 100), description, category, date: day(offset), tags });
+  for (let m = 0; m < 6; m++) {
+    const o = m * 30;
+    add(o + 10, 'income', 4200000 + (m % 2) * 150000, 'Salario', 'Salario');
+    if (m % 2 === 0) add(o + 4, 'income', 650000, 'Proyecto de diseño', 'Freelance', ['cliente']);
+    add(o + 9, 'expense', 1300000, 'Arriendo', 'Vivienda');
+    add(o + 8, 'expense', 185000 + m * 6000, 'Servicios públicos', 'Servicios');
+    add(o + 7, 'expense', 420000 - m * 15000, 'Mercado del mes', 'Mercado');
+    add(o + 6, 'expense', 89000, 'Internet', 'Servicios');
+    add(o + 5, 'expense', 26900, 'Netflix', 'Entretenimiento', ['suscripcion']);
+    add(o + 3, 'expense', 95000 + m * 9000, 'Gasolina', 'Transporte');
+    add(o + 2, 'expense', 64000, 'Cena con amigos', 'Comida', ['salidas']);
+    add(o + 1, 'expense', 18500, 'Almuerzo', 'Comida');
+    add(o + 12, 'expense', 140000 - m * 10000, 'Ropa', 'Compras');
+    add(o + 14, 'expense', 52000, 'Farmacia', 'Salud');
+    add(o + 16, 'expense', 23000, 'Taxi', 'Transporte');
+  }
+  await addTransactions(items, 'demo');
+  db.budgets = { ...db.budgets, Comida: Math.round(450000 * k), Mercado: Math.round(500000 * k), Transporte: Math.round(250000 * k), Entretenimiento: Math.round(120000 * k) };
+  if (!db.recurring.length) {
+    db.recurring.push({ id: uid(), type: 'expense', amount: Math.round(26900 * k * 100) / 100 || 1, currency: db.settings.baseCurrency, description: 'Netflix', category: 'Entretenimiento', frequency: 'monthly', nextDate: advance(day(5), 'monthly'), tags: ['suscripcion'], active: true });
+  }
+  if (!db.lists.length) {
+    db.lists.push({
+      id: uid(), code: crypto.randomBytes(5).toString('hex'), name: 'Viaje a la costa', members: ['Yo', 'Ana', 'Luis'], createdAt: new Date().toISOString(),
+      expenses: [
+        { id: uid(), description: 'Hospedaje', amount: Math.round(900000 * k), paidBy: 'Yo', participants: ['Yo', 'Ana', 'Luis'], date: day(3) },
+        { id: uid(), description: 'Gasolina y peajes', amount: Math.round(240000 * k), paidBy: 'Ana', participants: ['Yo', 'Ana', 'Luis'], date: day(3) },
+        { id: uid(), description: 'Cena', amount: Math.round(180000 * k), paidBy: 'Luis', participants: ['Yo', 'Luis'], date: day(2) },
+      ],
+    });
+  }
+  save();
+}
+
+// ---------- HTTP ----------
+
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.webmanifest': 'application/manifest+json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
+
+function send(res, status, body, headers = {}) {
+  const isObj = typeof body === 'object' && !Buffer.isBuffer(body);
+  const payload = isObj ? JSON.stringify(body) : body;
+  if (res.deferResponse) {
+    res.deferredResponse = () => writeResponse(res, status, payload, headers, isObj);
+    return;
+  }
+  writeResponse(res, status, payload, headers, isObj);
+}
+
+function writeResponse(res, status, payload, headers, isObj) {
+  res.writeHead(status, { 'Content-Type': isObj ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
+  res.end(payload);
+}
+
+function readBody(req, limit = 8e6) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (c) => { size += c.length; if (size > limit) { reject(httpError(413, 'Cuerpo demasiado grande')); req.destroy(); } else chunks.push(c); });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+async function readJson(req) {
+  const buf = await readBody(req);
+  if (!buf.length) return {};
+  try { return JSON.parse(buf.toString('utf8')); } catch { throw httpError(400, 'JSON inválido'); }
+}
+
+const safeEqual = (a, b) => { const x = Buffer.from(String(a)); const y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
+
+function publicState() {
+  return {
+    settings: db.settings,
+    transactions: db.transactions,
+    budgets: db.budgets,
+    recurring: db.recurring,
+    lists: db.lists.map(({ code, name, members, expenses }) => ({ code, name, members: members.length, total: expenses.filter((e) => !e.settlement).reduce((s, e) => s + e.amount, 0) })),
+    categories: { expense: EXPENSE_CATEGORIES, income: INCOME_CATEGORIES },
+    cloud: firebase,
+    ai: Boolean(aiProviderName()),
+    aiProvider: aiProviderName(),
+    rates: db.rates ? { live: db.rates.live, fetchedAt: db.rates.fetchedAt } : null,
+    currencies: Object.keys(FALLBACK_RATES),
+    whatsapp: !!(process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_ID && process.env.WHATSAPP_APP_SECRET && process.env.WHATSAPP_ALLOWED_NUMBERS),
+  };
+}
+
+const findList = (code) => { const l = db.lists.find((x) => x.code === code); if (!l) throw httpError(404, 'Lista no encontrada'); return l; };
+
+function listExpense(list, b) {
+  const amount = Number(b.amount);
+  if (!Number.isFinite(amount) || amount <= 0) throw httpError(400, 'Monto inválido');
+  if (!list.members.includes(b.paidBy)) throw httpError(400, 'Quien pagó debe ser miembro de la lista');
+  const participants = (b.participants || []).filter((p) => list.members.includes(p));
+  if (!participants.length) throw httpError(400, 'Elige al menos un participante');
+  return { id: uid(), description: String(b.description || 'Gasto').trim().slice(0, 80), amount, paidBy: b.paidBy, participants, settlement: !!b.settlement, date: validDate(b.date) ? b.date : isoDate(new Date()) };
+}
+
+async function api(req, res, url) {
+  const p = url.pathname;
+  const M = req.method;
+  let m;
+
+  if (p === '/api/state' && M === 'GET') { await runRecurring(); return send(res, 200, publicState()); }
+
+  if (p === '/api/parse' && M === 'POST') {
+    const { text } = await readJson(req);
+    if (!String(text || '').trim()) throw httpError(400, 'Escribe o dicta un movimiento');
+    const out = await parseWithAI(String(text).slice(0, 4000), { baseCurrency: db.settings.baseCurrency });
+    out.items = out.items.map((i) => ({ ...i, currency: i.currency || db.settings.baseCurrency }));
+    return send(res, 200, out);
+  }
+
+  if (p === '/api/transactions' && M === 'POST') {
+    const b = await readJson(req);
+    const saved = await addTransactions(Array.isArray(b.items) ? b.items : [b], b.source);
+    return send(res, 201, { saved });
+  }
+  if ((m = p.match(/^\/api\/transactions\/(\w+)$/))) {
+    const i = db.transactions.findIndex((t) => t.id === m[1]);
+    if (i < 0) throw httpError(404, 'Movimiento no encontrado');
+    if (M === 'PUT') {
+      const old = db.transactions[i];
+      const tx = await buildTx({ ...old, ...(await readJson(req)) }, old.source);
+      db.transactions[i] = { ...old, ...tx, id: old.id, source: old.source, createdAt: old.createdAt };
+      save();
+      return send(res, 200, db.transactions[i]);
+    }
+    if (M === 'DELETE') { db.transactions.splice(i, 1); save(); return send(res, 200, { ok: true }); }
+  }
+
+  if (p === '/api/budgets' && M === 'PUT') {
+    const b = await readJson(req);
+    db.budgets = {};
+    for (const c of EXPENSE_CATEGORIES) { const v = Number(b[c]); if (Number.isFinite(v) && v > 0) db.budgets[c] = v; }
+    save();
+    return send(res, 200, db.budgets);
+  }
+
+  if (p === '/api/recurring' && M === 'POST') {
+    const b = await readJson(req);
+    const base = await buildTx(b);
+    if (!['daily', 'weekly', 'monthly', 'yearly'].includes(b.frequency)) throw httpError(400, 'Frecuencia inválida');
+    if (b.nextDate && !validDate(b.nextDate)) throw httpError(400, 'Fecha inicial inválida');
+    const start = b.nextDate || isoDate(new Date());
+    const r = { id: uid(), type: base.type, amount: base.amount, currency: base.currency, description: base.description, category: base.category, tags: base.tags, frequency: b.frequency, nextDate: start, anchorDate: start, active: true };
+    db.recurring.push(r);
+    save();
+    await runRecurring();
+    return send(res, 201, r);
+  }
+  if ((m = p.match(/^\/api\/recurring\/(\w+)$/))) {
+    const i = db.recurring.findIndex((r) => r.id === m[1]);
+    if (i < 0) throw httpError(404, 'Recurrente no encontrado');
+    if (M === 'PUT') { const b = await readJson(req); if (typeof b.active === 'boolean') db.recurring[i].active = b.active; save(); return send(res, 200, db.recurring[i]); }
+    if (M === 'DELETE') { db.recurring.splice(i, 1); save(); return send(res, 200, { ok: true }); }
+  }
+
+  // Listas compartidas: se accede por código, así el enlace se puede compartir.
+  if (p === '/api/lists' && M === 'POST') {
+    const b = await readJson(req);
+    const members = [...new Set((b.members || []).map((x) => String(x).trim().slice(0, 30)).filter(Boolean))];
+    if (!String(b.name || '').trim()) throw httpError(400, 'Ponle un nombre a la lista');
+    if (members.length < 2) throw httpError(400, 'Agrega al menos dos personas');
+    const list = { id: uid(), code: crypto.randomBytes(5).toString('hex'), name: String(b.name).trim().slice(0, 60), members, expenses: [], createdAt: new Date().toISOString() };
+    db.lists.push(list);
+    save();
+    return send(res, 201, list);
+  }
+  if ((m = p.match(/^\/api\/lists\/(\w+)$/))) {
+    const list = findList(m[1]);
+    if (M === 'GET') return send(res, 200, { ...list, baseCurrency: db.settings.baseCurrency, cloud: firebase });
+    if (M === 'DELETE') { db.lists = db.lists.filter((l) => l !== list); save(); return send(res, 200, { ok: true }); }
+  }
+  if ((m = p.match(/^\/api\/lists\/(\w+)\/members$/)) && M === 'POST') {
+    const list = findList(m[1]);
+    const name = String((await readJson(req)).name || '').trim().slice(0, 30);
+    if (!name || list.members.includes(name)) throw httpError(400, 'Nombre vacío o repetido');
+    list.members.push(name);
+    save();
+    return send(res, 201, list);
+  }
+  if ((m = p.match(/^\/api\/lists\/(\w+)\/expenses$/)) && M === 'POST') {
+    const list = findList(m[1]);
+    list.expenses.push(listExpense(list, await readJson(req)));
+    save();
+    return send(res, 201, list);
+  }
+  if ((m = p.match(/^\/api\/lists\/(\w+)\/expenses\/(\w+)$/)) && M === 'DELETE') {
+    const list = findList(m[1]);
+    list.expenses = list.expenses.filter((e) => e.id !== m[2]);
+    save();
+    return send(res, 200, list);
+  }
+
+  if (p === '/api/settings' && M === 'PUT') {
+    const b = await readJson(req);
+    if (['auto', 'light', 'dark'].includes(b.theme)) db.settings.theme = b.theme;
+    if (Array.isArray(b.widgets)) db.settings.widgets = b.widgets.filter((w) => DEFAULT_WIDGETS.includes(w));
+    if (b.regenerateToken) db.settings.token = crypto.randomBytes(18).toString('base64url');
+    if (b.baseCurrency && b.baseCurrency !== db.settings.baseCurrency) {
+      const cur = String(b.baseCurrency).toUpperCase();
+      const { rates } = await getRates();
+      if (!rates[cur]) throw httpError(400, 'Moneda no soportada');
+      db.settings.baseCurrency = cur;
+      for (const t of db.transactions) t.amountBase = Math.round((await convert(t.amount, t.currency, cur)) * 100) / 100;
+    }
+    save();
+    return send(res, 200, db.settings);
+  }
+
+  if (p === '/api/convert' && M === 'GET') {
+    const amount = Number(url.searchParams.get('amount'));
+    const from = (url.searchParams.get('from') || '').toUpperCase();
+    const to = (url.searchParams.get('to') || db.settings.baseCurrency).toUpperCase();
+    if (!Number.isFinite(amount)) throw httpError(400, 'Monto inválido');
+    return send(res, 200, { amount, from, to, result: await convert(amount, from, to), live: db.rates?.live ?? false });
+  }
+
+  if (p === '/api/export.csv' && M === 'GET') {
+    return send(res, 200, exportCsv(), { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="movimientos-${isoDate(new Date())}.csv"` });
+  }
+  if (p === '/api/backup.json' && M === 'GET') {
+    const data = structuredClone(db);
+    delete data.settings.token;
+    return send(res, 200, { format: 'finanzas-backup-v1', exportedAt: new Date().toISOString(), data },
+      { 'Content-Disposition': `attachment; filename="finanzas-${isoDate(new Date())}.json"` });
+  }
+  if (['/api/import', '/api/import/preview'].includes(p) && M === 'POST') {
+    return send(res, 200, await importCsv((await readBody(req)).toString('utf8'), p.endsWith('/preview')));
+  }
+
+  if (p === '/api/demo' && M === 'POST') { await loadDemo(); return send(res, 200, { ok: true }); }
+  if (p === '/api/reset' && M === 'POST') {
+    const { settings } = db;
+    db = { ...freshDb(), settings };
+    save();
+    return send(res, 200, { ok: true });
+  }
+
+  // Entrada para automatizaciones (Android, Apple Shortcuts, scripts). Requiere token.
+  if (p === '/api/ingest' && M === 'POST') {
+    const buf = await readBody(req, 1e5);
+    let b = {};
+    const raw = buf.toString('utf8');
+    try { b = JSON.parse(raw); } catch { b = { text: raw }; }
+    const token = /^Bearer\s+(.+)$/i.exec(req.headers.authorization || '')?.[1];
+    if (!token || !safeEqual(token, db.settings.token)) throw httpError(401, 'Token inválido');
+    const source = ['notificacion', 'atajo', 'whatsapp'].includes(b.source) ? b.source : 'atajo';
+    const text = [b.title, b.text].filter(Boolean).join(': ').slice(0, 2000);
+    if (!text.trim()) throw httpError(400, 'Falta el campo text');
+    const out = await ingest(text, source);
+    return send(res, 200, { ok: true, count: out.saved.length, message: out.message, items: out.saved });
+  }
+
+  throw httpError(404, 'Ruta no encontrada');
+}
+
+// ---------- WhatsApp (Meta Cloud API) ----------
+
+async function whatsappReply(to, body) {
+  const { WHATSAPP_TOKEN, WHATSAPP_PHONE_ID } = process.env;
+  if (!WHATSAPP_TOKEN || !WHATSAPP_PHONE_ID) return;
+  try {
+    await fetch(`https://graph.facebook.com/v21.0/${WHATSAPP_PHONE_ID}/messages`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${WHATSAPP_TOKEN}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messaging_product: 'whatsapp', to, type: 'text', text: { body: body.slice(0, 4000) } }),
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch (e) { console.warn('[whatsapp] no se pudo responder:', e.message); }
+}
+
+async function whatsapp(req, res, url) {
+  const secret = process.env.WHATSAPP_APP_SECRET;
+  const allowed = (process.env.WHATSAPP_ALLOWED_NUMBERS || '').split(',').map((s) => s.replace(/\D/g, '')).filter(Boolean);
+  if (!secret || !allowed.length) throw httpError(404, 'WhatsApp no configurado');
+  if (req.method === 'GET') {
+    // Verificación del webhook: Meta envía hub.verify_token y espera hub.challenge de vuelta
+    const ok = url.searchParams.get('hub.mode') === 'subscribe' && safeEqual(url.searchParams.get('hub.verify_token') || '', db.settings.token);
+    return send(res, ok ? 200 : 403, ok ? url.searchParams.get('hub.challenge') || '' : 'Token de verificación inválido');
+  }
+  const raw = await readBody(req, 1e6);
+  const expected = 'sha256=' + crypto.createHmac('sha256', secret).update(raw).digest('hex');
+  if (!safeEqual(req.headers['x-hub-signature-256'] || '', expected)) return send(res, 401, 'Firma inválida');
+  let payload;
+  try { payload = JSON.parse(raw.toString('utf8')); } catch { throw httpError(400, 'JSON inválido'); }
+  const replies = [];
+  for (const entry of payload.entry || []) {
+    for (const change of entry.changes || []) {
+      for (const msg of change.value?.messages || []) {
+        if (msg.type !== 'text' || !msg.text?.body) continue;
+        if (!allowed.includes(String(msg.from))) continue;
+        const text = msg.text.body.trim();
+        try {
+          if (text.startsWith('?')) {
+            const { answer } = await askAI(text.slice(1).trim() || 'resumen', db, fmt);
+            replies.push([msg.from, answer]);
+          } else {
+            if (msg.id && db.transactions.some((t) => t.whatsappId === msg.id)) continue;
+            const out = await ingest(text, 'whatsapp');
+            if (msg.id) for (const tx of out.saved) tx.whatsappId = msg.id;
+            replies.push([msg.from, out.message]);
+          }
+        } catch { replies.push([msg.from, 'No pude registrar el mensaje.']); }
+      }
+    }
+  }
+  send(res, 200, 'ok');
+  return replies;
+}
+
+function serveStatic(req, res, url) {
+  let rel = decodeURIComponent(url.pathname);
+  if (rel === '/') rel = '/index.html';
+  const file = path.normalize(path.join(PUBLIC, rel));
+  if (!file.startsWith(PUBLIC + path.sep)) return send(res, 403, 'Prohibido');
+  fs.readFile(file, (err, data) => {
+    if (err) return send(res, 404, 'No encontrado');
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+    res.end(data);
+  });
+}
+
+const SESSION_AGE = 60 * 60 * 24 * 5;
+const cookie = (value, age) => `finanzas_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${appOrigin.protocol === 'https:' ? '; Secure' : ''}`;
+async function sessionRoute(req, res, pathname) {
+  if (!firebase) throw httpError(404, 'Ruta no encontrada');
+  if (req.headers['x-finanzas-request'] !== '1') throw httpError(403, 'Solicitud no permitida');
+  if (pathname === '/api/session/logout') return send(res, 200, { ok: true }, { 'Set-Cookie': cookie('', 0) });
+  const { email, password } = await readJson(req);
+  if (typeof email !== 'string' || typeof password !== 'string' || email.length > 320 || password.length > 1024) throw httpError(400, 'Correo o contraseña inválidos');
+  const endpoint = new URL('https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword');
+  endpoint.searchParams.set('key', webKey);
+  const response = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password, returnSecureToken: true }), signal: AbortSignal.timeout(10000) });
+  if (response.status === 429) throw httpError(429, 'Demasiados intentos. Espera antes de volver a intentar.');
+  if (!response.ok) throw httpError(response.status >= 500 ? 503 : 401, response.status >= 500 ? 'Firebase Auth no está disponible' : 'Correo o contraseña incorrectos');
+  const { idToken, localId } = await response.json();
+  if (localId !== ownerUid) throw httpError(401, 'Esta cuenta no tiene acceso');
+  const session = await auth.createSessionCookie(idToken, { expiresIn: SESSION_AGE * 1000 });
+  return send(res, 200, { ok: true }, { 'Set-Cookie': cookie(session, SESSION_AGE) });
+}
+
+async function requireOwner(req) {
+  const session = (req.headers.cookie || '').match(/(?:^|;\s*)finanzas_session=([^;]+)/)?.[1];
+  if (session) {
+    try { if ((await auth.verifySessionCookie(session, true)).uid === ownerUid) return; } catch { /* deny */ }
+  }
+  throw httpError(401, 'Inicia sesión para continuar');
+}
+
+const server = http.createServer({ requestTimeout: 30000 }, async (req, res) => {
+  try {
+    const allowedHost = [appOrigin.host];
+    if (loopback && !process.env.APP_ORIGIN) allowedHost.push(`127.0.0.1:${PORT}`, `[::1]:${PORT}`);
+    if (!allowedHost.includes(req.headers.host?.toLowerCase())) throw httpError(400, 'Host no permitido');
+    const url = new URL(req.url, appOrigin);
+    if (url.pathname.startsWith('/api/')) {
+      const origin = req.headers.origin;
+      const localOrigin = loopback && !process.env.APP_ORIGIN && [`http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`, `http://[::1]:${PORT}`].includes(origin);
+      if (origin && origin !== appOrigin.origin && !localOrigin) throw httpError(403, 'Origen no permitido');
+      if (req.method === 'POST' && ['/api/session/login', '/api/session/logout'].includes(url.pathname)) return await sessionRoute(req, res, url.pathname);
+      if (firebase && !(url.pathname === '/api/ingest' && req.method === 'POST')) await requireOwner(req);
+      if (url.pathname === '/api/ask' && req.method === 'POST') {
+        const { question, history } = await readJson(req);
+        if (typeof question !== 'string' || !question.trim()) throw httpError(400, 'Escribe una pregunta');
+        const snapshot = await operation(() => structuredClone(db));
+        const money = (amount, currency = snapshot.settings.baseCurrency) => fmt(amount, currency);
+        const today = new Date();
+        const controller = new AbortController();
+        const disconnect = () => controller.abort();
+        res.once('close', disconnect);
+        let result;
+        try {
+          if (res.destroyed) return;
+          result = await askAI(question.trim().slice(0, 1000), snapshot, money, today, history, {
+            proposals: true, signal: controller.signal,
+          });
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          throw error;
+        } finally {
+          res.removeListener('close', disconnect);
+        }
+        if (res.destroyed) return;
+        const { proposal, ...answer } = result;
+        if (proposal) {
+          const draft = stageChatDraft(proposal, snapshot, today);
+          if (draft) return send(res, 200, { ...answer, answer: 'Revisa la propuesta antes de confirmar.', draft });
+          answer.answer = 'No pude preparar una propuesta válida. Revisa la categoría, el monto y la moneda. Para recurrentes indica una frecuencia y una fecha inicial desde hoy.';
+        }
+        return send(res, 200, answer);
+      }
+      const decision = url.pathname.match(/^\/api\/ask\/proposals\/([a-f0-9]{40})\/(confirm|discard)$/);
+      if (decision && req.method === 'POST') {
+        if (req.headers['x-finanzas-request'] !== '1') throw httpError(403, 'Solicitud no permitida');
+        await decideChatDraft(decision[1], decision[2]);
+        return send(res, 200, { ok: true });
+      }
+      res.deferResponse = true;
+      await operation(() => api(req, res, url));
+      return res.deferredResponse?.();
+    }
+    if (url.pathname === '/webhook/whatsapp' && ['GET', 'POST'].includes(req.method)) {
+      res.deferResponse = true;
+      const replies = await operation(() => whatsapp(req, res, url));
+      res.deferredResponse?.();
+      if (replies) void Promise.allSettled(replies.map(([to, body]) => whatsappReply(to, body)));
+      return;
+    }
+    if (req.method !== 'GET') return send(res, 405, 'Método no permitido');
+    return serveStatic(req, res, url);
+  } catch (e) {
+    res.deferResponse = false;
+    if (!e.status) console.error(e);
+    if (!res.headersSent) send(res, e.status || 500, { error: e.status ? e.message : 'Error interno del servidor' });
+  }
+});
+
+setInterval(() => operation(runRecurring).catch((e) => console.error('[recurrentes]', e.message)), 3600e3).unref();
+
+server.listen(PORT, HOST, () => {
+  console.log(`App de finanzas en http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
+  console.log(`IA: ${aiProviderName() || 'modo local (consulta AI_PROVIDER en .env.example)'}`);
+});
