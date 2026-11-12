@@ -41,14 +41,31 @@ if (firebase) {
   const { initializeApp, applicationDefault, cert } = await import('firebase-admin/app');
   const { getAuth } = await import('firebase-admin/auth');
   const serviceAccount = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
-  const credentialPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+  const credentialPath = process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
   if (credentialPath?.trimStart().startsWith('{')) {
     throw new Error('GOOGLE_APPLICATION_CREDENTIALS debe contener la ruta al archivo de credenciales');
   }
+  let credentialJson = serviceAccount;
+  if (credentialPath) {
+    try {
+      credentialJson = fs.readFileSync(credentialPath, 'utf8');
+    } catch (error) {
+      if (error.code === 'ENOENT') throw new Error('No se encontró el archivo de GOOGLE_APPLICATION_CREDENTIALS. Revisa el nombre en Secret Files y la ruta.');
+      throw new Error('No se pudo leer el archivo de GOOGLE_APPLICATION_CREDENTIALS.');
+    }
+  }
   let credential;
-  if (serviceAccount && !credentialPath) {
-    try { credential = cert(JSON.parse(serviceAccount)); }
-    catch { throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON debe contener el JSON completo de una cuenta de servicio válida'); }
+  if (credentialPath || serviceAccount) {
+    const source = credentialPath ? 'El archivo de GOOGLE_APPLICATION_CREDENTIALS' : 'FIREBASE_SERVICE_ACCOUNT_JSON';
+    try {
+      const account = JSON.parse(credentialJson.replace(/^\uFEFF/, ''));
+      const usesAdc = credentialPath && ['authorized_user', 'external_account', 'external_account_authorized_user', 'impersonated_service_account'].includes(account.type);
+      credential = usesAdc ? applicationDefault() : cert(account);
+    } catch {
+      throw new Error(`${source} debe contener un JSON de credenciales válido y completo.`);
+    }
+  } else if (renderOrigin) {
+    throw new Error('Configura el archivo secreto de Firebase y GOOGLE_APPLICATION_CREDENTIALS en Render.');
   } else {
     credential = applicationDefault();
   }
@@ -57,7 +74,11 @@ if (firebase) {
   store = realtimeStore(new URL('/finanzas/v1.json', database), async () => {
     try {
       return (await credential.getAccessToken()).access_token;
-    } catch {
+    } catch (error) {
+      const reason = error.response?.data?.error;
+      if (reason === 'invalid_grant' || reason === 'invalid_client') {
+        throw new Error('Google rechazó la credencial de Firebase. Verifica que la clave sea nueva y esté activa y que la cuenta de servicio esté habilitada.');
+      }
       throw new Error('No se pudo autenticar la cuenta de servicio de Firebase. Revisa la credencial configurada.');
     }
   });
