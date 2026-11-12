@@ -41,8 +41,12 @@ if (firebase) {
   const { initializeApp, applicationDefault, cert } = await import('firebase-admin/app');
   const { getAuth } = await import('firebase-admin/auth');
   const serviceAccount = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+  const credentialPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+  if (credentialPath?.trimStart().startsWith('{')) {
+    throw new Error('GOOGLE_APPLICATION_CREDENTIALS debe contener la ruta al archivo de credenciales');
+  }
   let credential;
-  if (serviceAccount) {
+  if (serviceAccount && !credentialPath) {
     try { credential = cert(JSON.parse(serviceAccount)); }
     catch { throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON debe contener el JSON completo de una cuenta de servicio válida'); }
   } else {
@@ -50,7 +54,13 @@ if (firebase) {
   }
   const auth = getAuth(initializeApp({ projectId: FIREBASE_PROJECT_ID, credential }));
   ownerSession = createOwnerSession({ auth, ownerUid, webKey, secure: appOrigin.protocol === 'https:', httpError });
-  store = realtimeStore(new URL('/finanzas/v1.json', database), async () => (await credential.getAccessToken()).access_token);
+  store = realtimeStore(new URL('/finanzas/v1.json', database), async () => {
+    try {
+      return (await credential.getAccessToken()).access_token;
+    } catch {
+      throw new Error('No se pudo autenticar la cuenta de servicio de Firebase. Revisa la credencial configurada.');
+    }
+  });
 }
 
 // ---------- Almacenamiento ----------
