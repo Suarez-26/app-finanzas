@@ -70,6 +70,9 @@ async function api(path, opts = {}) {
     else { init.body = JSON.stringify(opts.body); init.headers['Content-Type'] = 'application/json'; }
   }
   const r = await fetch(path, init);
+  if (r.ok && !r.headers.get('content-type')?.includes('application/json')) {
+    throw new Error('El servidor todavía no está listo. Intenta de nuevo en unos segundos.');
+  }
   const data = await r.json().catch(() => ({}));
   if (!r.ok) {
     const error = new Error(data.error || `Error ${r.status}`);
@@ -100,6 +103,7 @@ function showLogin() {
   if ($('#dialog').open) $('#dialog').close();
   $('#main').innerHTML = `<div class="head"><h1>Finanzas</h1></div>
     <section class="card"><h2>Inicia sesión</h2>
+    <p class="small muted">La app recordará tu sesión en este dispositivo.</p>
     <form class="stack" id="login-form">
     <label>Correo electrónico<input name="email" type="email" required autocomplete="username"></label>
     <label>Contraseña<input name="password" type="password" required autocomplete="current-password"></label>
@@ -939,7 +943,7 @@ document.addEventListener('submit', async (event) => {
   }
 });
 
-run(async () => {
+async function start() {
   if (sharedCode) {
     try { ui.list = await api('/api/lists/' + encodeURIComponent(sharedCode)); } catch (e) { if (e.status === 401) return; ui.list = null; }
     render();
@@ -947,4 +951,14 @@ run(async () => {
   }
   await reload();
   if (params.get('accion') === 'nuevo') $('#capture')?.focus();
+}
+
+start().catch((error) => {
+  if (error.status === 401) return;
+  $('#main').innerHTML = `<section class="card">
+    <h1>No pudimos abrir Finanzas</h1>
+    <p>${esc(navigator.onLine ? error.message : 'Conéctate a internet para cargar tus datos.')}</p>
+    <button class="btn primary" id="retry-start">Reintentar</button>
+  </section>`;
+  $('#retry-start').addEventListener('click', () => location.reload());
 });

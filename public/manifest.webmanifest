@@ -1,9 +1,11 @@
 {
-  "name": "Finanzas",
+  "id": "/",
+  "name": "Bolsillo Financiero",
   "short_name": "Finanzas",
   "description": "Finanzas personales con registro por voz, texto natural e IA",
   "lang": "es",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#f2f2f7",
   "theme_color": "#007aff",

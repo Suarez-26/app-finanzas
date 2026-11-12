@@ -6,6 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { localStore, realtimeStore } from './lib/storage.js';
+import { createOwnerSession } from './lib/session.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 try { process.loadEnvFile(path.join(ROOT, '.env')); } catch { /* .env es opcional */ }
@@ -14,31 +15,41 @@ const { parseText, categorize, isoDate, norm, EXPENSE_CATEGORIES, INCOME_CATEGOR
 const { parseWithAI, askAI, aiProviderName } = await import('./lib/ai.js');
 
 const PORT = Number(process.env.PORT) || 3000;
-const HOST = process.env.HOST || '127.0.0.1';
+const renderOrigin = process.env.RENDER_EXTERNAL_URL;
+const configuredOrigin = process.env.APP_ORIGIN || renderOrigin;
+const HOST = process.env.HOST || (renderOrigin ? '0.0.0.0' : '127.0.0.1');
 const DATA_DIR = process.env.DATA_DIR || path.join(ROOT, 'data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 const PUBLIC = path.join(ROOT, 'public');
 const firebase = process.env.DATA_BACKEND === 'firebase';
 if (process.env.DATA_BACKEND && !['local', 'firebase'].includes(process.env.DATA_BACKEND)) throw new Error('DATA_BACKEND inválido');
 const loopback = ['127.0.0.1', 'localhost', '::1'].includes(HOST);
-const appOrigin = new URL(process.env.APP_ORIGIN || `http://localhost:${PORT}`);
+const appOrigin = new URL(configuredOrigin || `http://localhost:${PORT}`);
 if (appOrigin.href !== appOrigin.origin + '/') throw new Error('APP_ORIGIN debe contener solo el esquema, host y puerto');
 if (!loopback && (!firebase || appOrigin.protocol !== 'https:')) throw new Error('El acceso por red requiere Firebase y APP_ORIGIN con HTTPS');
 if (appOrigin.protocol !== 'https:' && (!loopback || !['localhost', '127.0.0.1', '[::1]'].includes(appOrigin.hostname))) throw new Error('APP_ORIGIN debe usar HTTPS fuera de localhost');
 if (!firebase && appOrigin.protocol === 'https:') throw new Error('El acceso mediante proxy HTTPS requiere el modo Firebase');
 const ownerUid = process.env.FIREBASE_OWNER_UID;
 const webKey = process.env.FIREBASE_WEB_API_KEY;
-let auth;
+let ownerSession;
 let store = localStore(DB_FILE);
 if (firebase) {
   const { FIREBASE_PROJECT_ID, FIREBASE_DATABASE_URL } = process.env;
   if (!FIREBASE_PROJECT_ID || !FIREBASE_DATABASE_URL || !ownerUid || !webKey) throw new Error('Completa las cuatro variables FIREBASE_* indicadas en .env.example');
   const database = new URL(FIREBASE_DATABASE_URL);
   if (database.protocol !== 'https:' || !/\.(firebaseio\.com|firebasedatabase\.app)$/.test(database.hostname) || database.username || database.password || database.port || database.pathname !== '/' || database.search || database.hash) throw new Error('FIREBASE_DATABASE_URL debe ser la URL raíz oficial de Realtime Database');
-  const { initializeApp, applicationDefault } = await import('firebase-admin/app');
+  const { initializeApp, applicationDefault, cert } = await import('firebase-admin/app');
   const { getAuth } = await import('firebase-admin/auth');
-  const credential = applicationDefault();
-  auth = getAuth(initializeApp({ projectId: FIREBASE_PROJECT_ID, credential }));
+  const serviceAccount = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+  let credential;
+  if (serviceAccount) {
+    try { credential = cert(JSON.parse(serviceAccount)); }
+    catch { throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON debe contener el JSON completo de una cuenta de servicio válida'); }
+  } else {
+    credential = applicationDefault();
+  }
+  const auth = getAuth(initializeApp({ projectId: FIREBASE_PROJECT_ID, credential }));
+  ownerSession = createOwnerSession({ auth, ownerUid, webKey, secure: appOrigin.protocol === 'https:', httpError });
   store = realtimeStore(new URL('/finanzas/v1.json', database), async () => (await credential.getAccessToken()).access_token);
 }
 
@@ -765,46 +776,31 @@ function serveStatic(req, res, url) {
   });
 }
 
-const SESSION_AGE = 60 * 60 * 24 * 5;
-const cookie = (value, age) => `finanzas_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${appOrigin.protocol === 'https:' ? '; Secure' : ''}`;
 async function sessionRoute(req, res, pathname) {
   if (!firebase) throw httpError(404, 'Ruta no encontrada');
   if (req.headers['x-finanzas-request'] !== '1') throw httpError(403, 'Solicitud no permitida');
-  if (pathname === '/api/session/logout') return send(res, 200, { ok: true }, { 'Set-Cookie': cookie('', 0) });
+  if (pathname === '/api/session/logout') return send(res, 200, { ok: true }, { 'Set-Cookie': ownerSession.clear() });
   const { email, password } = await readJson(req);
-  if (typeof email !== 'string' || typeof password !== 'string' || email.length > 320 || password.length > 1024) throw httpError(400, 'Correo o contraseña inválidos');
-  const endpoint = new URL('https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword');
-  endpoint.searchParams.set('key', webKey);
-  const response = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password, returnSecureToken: true }), signal: AbortSignal.timeout(10000) });
-  if (response.status === 429) throw httpError(429, 'Demasiados intentos. Espera antes de volver a intentar.');
-  if (!response.ok) throw httpError(response.status >= 500 ? 503 : 401, response.status >= 500 ? 'Firebase Auth no está disponible' : 'Correo o contraseña incorrectos');
-  const { idToken, localId } = await response.json();
-  if (localId !== ownerUid) throw httpError(401, 'Esta cuenta no tiene acceso');
-  const session = await auth.createSessionCookie(idToken, { expiresIn: SESSION_AGE * 1000 });
-  return send(res, 200, { ok: true }, { 'Set-Cookie': cookie(session, SESSION_AGE) });
-}
-
-async function requireOwner(req) {
-  const session = (req.headers.cookie || '').match(/(?:^|;\s*)finanzas_session=([^;]+)/)?.[1];
-  if (session) {
-    try { if ((await auth.verifySessionCookie(session, true)).uid === ownerUid) return; } catch { /* deny */ }
-  }
-  throw httpError(401, 'Inicia sesión para continuar');
+  const cookies = await ownerSession.login(email, password);
+  return send(res, 200, { ok: true }, { 'Set-Cookie': cookies });
 }
 
 const server = http.createServer({ requestTimeout: 30000 }, async (req, res) => {
   try {
+    if (req.method === 'GET' && req.url === '/healthz') return send(res, 200, { ok: true });
     const allowedHost = [appOrigin.host];
-    if (loopback && !process.env.APP_ORIGIN) allowedHost.push(`127.0.0.1:${PORT}`, `[::1]:${PORT}`);
+    if (loopback && !configuredOrigin) allowedHost.push(`127.0.0.1:${PORT}`, `[::1]:${PORT}`);
     if (!allowedHost.includes(req.headers.host?.toLowerCase())) throw httpError(400, 'Host no permitido');
     const url = new URL(req.url, appOrigin);
     if (url.pathname.startsWith('/api/')) {
       const origin = req.headers.origin;
-      const localOrigin = loopback && !process.env.APP_ORIGIN && [`http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`, `http://[::1]:${PORT}`].includes(origin);
+      const localOrigin = loopback && !configuredOrigin && [`http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`, `http://[::1]:${PORT}`].includes(origin);
       if (origin && origin !== appOrigin.origin && !localOrigin) throw httpError(403, 'Origen no permitido');
       if (req.method === 'POST' && ['/api/session/login', '/api/session/logout'].includes(url.pathname)) return await sessionRoute(req, res, url.pathname);
-      if (firebase && !(url.pathname === '/api/ingest' && req.method === 'POST')) await requireOwner(req);
+      if (firebase && !(url.pathname === '/api/ingest' && req.method === 'POST')) {
+        const cookies = await ownerSession.authenticate(req.headers.cookie);
+        if (cookies) res.setHeader('Set-Cookie', cookies);
+      }
       if (url.pathname === '/api/ask' && req.method === 'POST') {
         const { question, history } = await readJson(req);
         if (typeof question !== 'string' || !question.trim()) throw httpError(400, 'Escribe una pregunta');

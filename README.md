@@ -26,9 +26,33 @@ En **Ajustes → Datos** puedes descargar un respaldo JSON con tus movimientos, 
 4. Copia `.env.example` a `.env`, pon `DATA_BACKEND=firebase` y completa `FIREBASE_PROJECT_ID`, `FIREBASE_DATABASE_URL`, `FIREBASE_OWNER_UID` y `FIREBASE_WEB_API_KEY`. En Google Cloud usa la identidad del servicio con permisos para leer y escribir en Realtime Database y administrar las sesiones de Firebase Auth. En tu PC usa una cuenta de servicio con esos permisos y configura `GOOGLE_APPLICATION_CREDENTIALS` con la ruta a su archivo JSON, guardado fuera del proyecto.
 5. Ejecuta `npm start`, abre <http://localhost:3000> e inicia sesión con la cuenta propietaria. Firebase es el único almacenamiento en este modo; un fallo de Firebase no cambia la app a la base local.
 
+En Android, abre la URL HTTPS del despliegue en Chrome e instala la app desde el menú. Inicia sesión con la cuenta propietaria al abrirla desde su icono por primera vez. La sesión se renueva automáticamente y se recuerda hasta un año desde la última renovación, sujeto a la configuración de cookies del dispositivo. Puedes salir desde **Ajustes → Datos → Cerrar sesión**. Al borrar los datos del sitio, cambiar de dispositivo o revocar la sesión en Firebase, tendrás que volver a entrar. Si restringes la clave web de Firebase por API, permite tanto **Identity Toolkit API** como **Token Service API**.
+
 **Migrar o restaurar:** antes del primer arranque del destino, configura `FINANZAS_RESTORE_FILE` con la ruta a un respaldo JSON de la app o a tu `data/db.json` anterior. La app se detiene si el destino ya existe y deja intacto el archivo original. Después del primer arranque, retira `FINANZAS_RESTORE_FILE` de `.env` y verifica los datos en la interfaz. Si necesitas restaurar de nuevo, usa una instancia de Firebase vacía o un directorio local nuevo con `DATA_DIR`.
 
 La integración está pensada para una app personal con un servidor Node activo: guarda el historial completo en `/finanzas/v1` y admite hasta 9,5 MB de datos. En Firebase, los enlaces de listas requieren iniciar sesión como propietario. Los invitados todavía no tienen cuentas propias.
+
+## Desplegar en Render Free e instalar en Android
+
+1. Sube a GitHub la rama con estos cambios, incluido `render.yaml`, `package-lock.json` y los iconos de `public/`. Mantén `.env`, el JSON de la cuenta de servicio y los respaldos fuera de Git.
+2. En el [panel de Render](https://dashboard.render.com/), elige **New → Blueprint**, conecta el repositorio, selecciona la rama y deja `render.yaml` como ruta del Blueprint. El archivo crea un **Web Service Free** con Node.js 24, `npm ci`, `npm start` y una comprobación de arranque en `/healthz`. [Guía de Blueprints](https://render.com/docs/infrastructure-as-code)
+3. Introduce estos cinco valores en el formulario de Render. Usa el mismo proyecto de Firebase que usa la app local para conservar tus datos.
+
+   | Variable | Valor |
+   | --- | --- |
+   | `FIREBASE_PROJECT_ID` | El ID del proyecto, disponible en **Configuración del proyecto → General**. |
+   | `FIREBASE_DATABASE_URL` | La URL raíz de **Realtime Database → Datos**, sin `/finanzas/v1` ni `.json`. |
+   | `FIREBASE_OWNER_UID` | El UID de tu cuenta en **Authentication → Users**. |
+   | `FIREBASE_WEB_API_KEY` | La clave web de Firebase que ya usa tu `.env` local. |
+   | `FIREBASE_SERVICE_ACCOUNT_JSON` | El contenido completo del JSON privado de la cuenta de servicio. Puedes usar el archivo al que apunta `GOOGLE_APPLICATION_CREDENTIALS` en tu PC. Pega su contenido directamente en Render. |
+
+   Si necesitas generar una clave de cuenta de servicio, hazlo en **Configuración del proyecto → Cuentas de servicio**. Usa una cuenta con los permisos de Realtime Database y Firebase Auth que se describen arriba. [Credenciales de Firebase Admin](https://firebase.google.com/docs/admin/setup) · [Variables privadas en Render](https://render.com/docs/configure-environment-variables)
+
+4. Pulsa **Deploy Blueprint**. Cuando el servicio esté activo, abre la URL HTTPS `onrender.com` que muestra Render. El servidor obtiene esa URL y el puerto de Render automáticamente. El primer arranque lee la base de Firebase y la pantalla principal pide la cuenta propietaria. En una ventana privada, abrir `/api/state` directamente debe responder con HTTP 401. Si el servicio no arranca, revisa **Logs** y los valores de Firebase.
+5. Para habilitar el asistente de Gemini, agrega `AI_PROVIDER=gemini` y `GEMINI_API_KEY` en **Environment** del servicio. Si tu `.env` local define `GEMINI_MODEL`, copia ese valor también. Guarda los cambios y deja que Render vuelva a desplegar.
+6. En Android, abre la URL de Render en Chrome. Toca **⋮ → Instalar aplicación** o **Instalar y crear acceso directo → Instalar**, según la versión de Chrome. Abre **Finanzas** desde su icono e inicia sesión con tu cuenta propietaria. Cierra y vuelve a abrir la app para comprobar que conserva la sesión. [Instalar apps web en Android](https://support.google.com/chrome/answer/9658361?co=GENIE.Platform%3DAndroid&hl=es)
+
+Render Free entra en reposo tras 15 minutos sin tráfico. La siguiente petición puede tardar alrededor de un minuto. Los datos guardados siguen en Firebase y los movimientos recurrentes pendientes se procesan cuando cargas el inicio. Una vez que uses Render, utiliza su URL también en el PC para trabajar con la misma instancia del servidor. [Límites de Render Free](https://render.com/docs/free)
 
 ## Qué incluye
 
