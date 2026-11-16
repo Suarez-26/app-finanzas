@@ -22,33 +22,77 @@ const ui = {
   list: null,
   tips: [],
   listening: false,
+  planTab: 'limites',
+  captureText: '',
 };
 
-const ICONS = {
-  Comida: '🍽️', Mercado: '🛒', Transporte: '🚕', Vivienda: '🏠', Servicios: '💡', Salud: '💊', Entretenimiento: '🎬',
-  Compras: '🛍️', Educación: '📚', Viajes: '✈️', Mascotas: '🐾', Regalos: '🎁', Finanzas: '🏦', Otros: '📦',
-  Salario: '💼', Freelance: '🧑‍💻', Ventas: '🏷️', Inversiones: '📈', Reembolsos: '↩️', 'Otros ingresos': '💰',
+// Íconos de línea propios (trazo de 24 px). Se ven igual en todos los teléfonos.
+const svg = (d, cls = 'i') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
+const UI = {
+  home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"/>',
+  list: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h8M8 17h5"/>',
+  plan: '<path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/>',
+  chat: '<path d="M4 5h16v11H9l-5 4z"/>',
+  users: '<circle cx="9" cy="8.5" r="3"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0"/><circle cx="16.5" cy="9.5" r="2.2"/><path d="M16.5 14a4.5 4.5 0 0 1 4 4.5"/>',
+  settings: '<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
+  close: '<path d="M6 6l12 12M18 6 6 18"/>',
+  chev: '<path d="m6 9 6 6 6-6"/>',
+  back: '<path d="m15 5-7 7 7 7"/>',
+  next: '<path d="m9 5 7 7-7 7"/>',
+  trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/>',
+  pause: '<path d="M8 5v14M16 5v14"/>',
+  play: '<path d="M7 4.5v15l12-7.5z"/>',
+  link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
+  receipt: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>',
+  check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  logout: '<path d="M10 4H5v16h5M14 8l4 4-4 4M18 12H9"/>',
+  repeat: '<path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>',
 };
-const CAT_TINT = {
-  Comida: 'rgba(255, 149, 0, 0.14)', Mercado: 'rgba(52, 199, 89, 0.14)', Transporte: 'rgba(0, 122, 255, 0.13)',
-  Vivienda: 'rgba(88, 86, 214, 0.14)', Servicios: 'rgba(255, 204, 0, 0.18)', Salud: 'rgba(255, 45, 85, 0.13)',
-  Entretenimiento: 'rgba(175, 82, 222, 0.14)', Compras: 'rgba(255, 59, 48, 0.13)', Educación: 'rgba(50, 173, 230, 0.15)',
-  Viajes: 'rgba(0, 199, 190, 0.15)', Mascotas: 'rgba(162, 132, 94, 0.16)', Regalos: 'rgba(255, 45, 85, 0.13)',
-  Finanzas: 'rgba(0, 122, 255, 0.13)', Salario: 'rgba(52, 199, 89, 0.15)', Freelance: 'rgba(48, 176, 199, 0.15)',
-  Ventas: 'rgba(255, 149, 0, 0.14)', Inversiones: 'rgba(52, 199, 89, 0.15)', Reembolsos: 'rgba(88, 86, 214, 0.14)',
-  'Otros ingresos': 'rgba(52, 199, 89, 0.15)',
+const ico = (name) => svg(UI[name]);
+
+// Cada categoría tiene su ícono y su color.
+const CATS = {
+  Comida: ['#f97316', '<path d="M7 3v18M4 3v5a3 3 0 0 0 6 0V3"/><path d="M17 21V3c-2 2-3 4.5-3 8h3"/>'],
+  Mercado: ['#16a34a', '<circle cx="9" cy="20" r="1.4"/><circle cx="17" cy="20" r="1.4"/><path d="M3 4h2.5l2.2 11h10.3L20 7.5H6.6"/>'],
+  Transporte: ['#2563eb', '<path d="M4 17v-5l2.2-5.5h11.6L20 12v5"/><path d="M4 12h16"/><circle cx="7.5" cy="17" r="1.8"/><circle cx="16.5" cy="17" r="1.8"/>'],
+  Vivienda: ['#7c3aed', '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M10 21v-6h4v6"/>'],
+  Servicios: ['#ca8a04', '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>'],
+  Salud: ['#e11d48', '<path d="M12 21s-8-5-8-11a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 10c0 6-8 11-8 11z"/>'],
+  Entretenimiento: ['#c026d3', '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9 5 3-5 3z"/>'],
+  Compras: ['#db2777', '<path d="M5 8h14l-1 13H6z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/>'],
+  Educación: ['#0891b2', '<path d="M12 6v14M12 6c-2-1.5-5-2-8-2v14c3 0 6 .5 8 2 2-1.5 5-2 8-2V4c-3 0-6 .5-8 2z"/>'],
+  Viajes: ['#0d9488', '<path d="M21 3 3 10.5l7 2.5 2.5 7z"/><path d="m10 13 4-4"/>'],
+  Mascotas: ['#a16207', '<circle cx="7" cy="9" r="1.8"/><circle cx="12" cy="6.5" r="1.8"/><circle cx="17" cy="9" r="1.8"/><path d="M12 12c-3 0-5 2.5-5 5 0 1.5 1.2 2.3 2.5 2 1-.3 1.6-.6 2.5-.6s1.5.3 2.5.6c1.3.3 2.5-.5 2.5-2 0-2.5-2-5-5-5z"/>'],
+  Regalos: ['#dc2626', '<rect x="4" y="9" width="16" height="12" rx="1.5"/><path d="M3 9h18M12 9v12M12 9c-1.5-4-6-4-5-1 .5 1.2 3 1 5 1zm0 0c1.5-4 6-4 5-1-.5 1.2-3 1-5 1z"/>'],
+  Finanzas: ['#4f46e5', '<path d="M3 9 12 3l9 6z"/><path d="M5 9v9M9.5 9v9M14.5 9v9M19 9v9M3 21h18"/>'],
+  Otros: ['#64748b', '<path d="M3.5 7.5 12 3l8.5 4.5v9L12 21l-8.5-4.5z"/><path d="M3.5 7.5 12 12l8.5-4.5M12 12v9"/>'],
+  Salario: ['#059669', '<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M3 13h18"/>'],
+  Freelance: ['#0891b2', '<rect x="5" y="5" width="14" height="10" rx="1.5"/><path d="M2.5 19h19"/>'],
+  Ventas: ['#ea580c', '<path d="M3 12V4h8l10 10-8 8z"/><circle cx="7.5" cy="8.5" r="1.3"/>'],
+  Inversiones: ['#16a34a', '<path d="m3 17 6-6 4 4 8-8"/><path d="M15 7h6v6"/>'],
+  Reembolsos: ['#7c3aed', '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>'],
+  'Otros ingresos': ['#059669', '<circle cx="12" cy="12" r="9"/><path d="M14.5 9.5c-.5-1-1.5-1.5-2.5-1.5-1.5 0-2.7.8-2.7 2s1 1.8 2.7 2 2.7.8 2.7 2-1.2 2-2.7 2c-1 0-2-.5-2.5-1.5M12 6v2M12 16v2"/>'],
 };
-const sfIcon = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const catIcon = (cat, size = '') => {
+  const [color, d] = CATS[cat] || CATS.Otros;
+  return `<span class="cat ${size}" style="--cat:${color}" aria-hidden="true">${svg(d)}</span>`;
+};
+const PEOPLE = ['#2563eb', '#f97316', '#7c3aed', '#0d9488', '#db2777', '#ca8a04'];
+const avatar = (name, i) => `<span class="avatar" style="--cat:${PEOPLE[i % PEOPLE.length]}" aria-hidden="true">${esc(String(name).trim()[0]?.toUpperCase() || '?')}</span>`;
+
 const SOURCES = { voz: 'Voz', whatsapp: 'WhatsApp', notificacion: 'Notificación', atajo: 'Atajo', csv: 'CSV', recurrente: 'Recurrente', chat: 'Chat' };
 const FREQ = { daily: 'Diario', weekly: 'Semanal', monthly: 'Mensual', yearly: 'Anual' };
+// [vista, ícono, nombre, solo en escritorio]
 const NAV = [
-  ['inicio', sfIcon('<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"/>'), 'Inicio'],
-  ['movimientos', sfIcon('<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h8M8 17h5"/>'), 'Movimientos'],
-  ['presupuestos', sfIcon('<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/>'), 'Presupuestos'],
-  ['recurrentes', sfIcon('<path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>'), 'Recurrentes'],
-  ['listas', sfIcon('<circle cx="9" cy="8.5" r="3"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0"/><circle cx="16.5" cy="9.5" r="2.2"/><path d="M16.5 14a4.5 4.5 0 0 1 4 4.5"/>'), 'Listas'],
-  ['asistente', sfIcon('<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z"/><path d="M19 3v3M20.5 4.5h-3M5 17v3M6.5 18.5h-3"/>'), 'Asistente'],
-  ['ajustes', sfIcon('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c0 .69.4 1.31 1.03 1.58.3.13.62.2.95.2H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>'), 'Ajustes'],
+  ['inicio', 'home', 'Inicio'],
+  ['movimientos', 'list', 'Movimientos'],
+  ['plan', 'plan', 'Plan'],
+  ['asistente', 'chat', 'Asistente'],
+  ['listas', 'users', 'Listas', true],
+  ['ajustes', 'settings', 'Ajustes', true],
 ];
 
 // ---------- Utilidades ----------
@@ -101,14 +145,14 @@ function showLogin() {
   ui.list = null;
   $('#nav').innerHTML = '';
   if ($('#dialog').open) $('#dialog').close();
-  $('#main').innerHTML = `<div class="head"><h1>Finanzas</h1></div>
+  $('#main').innerHTML = `<div class="login"><div class="brand"><img src="/bolsillo-logo-192.png" alt="">Bolsillo</div>
     <section class="card"><h2>Inicia sesión</h2>
     <p class="small muted">La app recordará tu sesión en este dispositivo.</p>
     <form class="stack" id="login-form">
     <label>Correo electrónico<input name="email" type="email" required autocomplete="username"></label>
     <label>Contraseña<input name="password" type="password" required autocomplete="current-password"></label>
     <button class="btn primary">Entrar</button><p role="alert" id="login-error"></p>
-    </form></section>`;
+    </form></section></div>`;
 }
 
 async function reload() {
@@ -129,13 +173,23 @@ const formData = (form) => Object.fromEntries(new FormData(form).entries());
 
 // ---------- Componentes ----------
 
+/** Encabezado de cada pantalla. En el teléfono incluye el botón que abre Listas y Ajustes. */
+function head(title, { extra = '', sub = '', cls = '' } = {}) {
+  return `<div class="head ${cls}"><div>${sub ? `<div class="head-sub">${esc(sub)}</div>` : ''}<h1>${esc(title)}</h1></div>
+    <div class="row">${extra}<button class="btn icon more" data-action="more" aria-label="Listas, ajustes y más">${ico('user')}</button></div></div>`;
+}
+
+function safeMoney(n, cur) {
+  try { return money(n, cur); } catch { return money(n); }
+}
+
 function txRow(t) {
   const meta = [esc(t.category)];
   if (SOURCES[t.source]) meta.push(`<span class="chip">${SOURCES[t.source]}</span>`);
   t.tags.forEach((g) => meta.push(`<span class="chip">#${esc(g)}</span>`));
-  const foreign = t.currency !== base() ? `<div class="meta num">${money(t.amount, t.currency)}</div>` : '';
-  return `<button class="tx" data-action="edit" data-id="${t.id}">
-    <span class="emoji" aria-hidden="true" style="--cat-bg:${CAT_TINT[t.category] || 'var(--surface-2)'}">${ICONS[t.category] || '📦'}</span>
+  const foreign = t.currency !== base() ? `<div class="meta num">${safeMoney(t.amount, t.currency)}</div>` : '';
+  return `<button class="tx" data-action="edit" data-id="${esc(t.id)}">
+    ${catIcon(t.category)}
     <span class="grow"><div class="title">${esc(t.description)}</div><div class="meta">${meta.join(' · ')}</div></span>
     <span style="text-align:right"><div class="amount num ${t.type === 'income' ? 'pos' : ''}">${t.type === 'income' ? '+' : '−'}${money(t.amountBase)}</div>${foreign}</span>
   </button>`;
@@ -143,18 +197,19 @@ function txRow(t) {
 
 function monthPicker() {
   return `<div class="month">
-    <button class="btn ghost icon" data-action="month" data-n="-1" aria-label="Mes anterior">‹</button>
+    <button class="btn ghost icon" data-action="month" data-n="-1" aria-label="Mes anterior">${ico('back')}</button>
     <strong aria-live="polite">${monthLabel(ui.budgetMonth)}</strong>
-    <button class="btn ghost icon" data-action="month" data-n="1" aria-label="Mes siguiente">›</button>
+    <button class="btn ghost icon" data-action="month" data-n="1" aria-label="Mes siguiente">${ico('next')}</button>
   </div>`;
 }
 
 function meter(cat, used, limit) {
   const pct = limit ? (used / limit) * 100 : 0;
   const cls = pct > 100 ? 'over' : pct >= 80 ? 'warn' : '';
-  const status = pct > 100 ? `⛔ Excedido por ${money(used - limit)}` : pct >= 80 ? '⚠️ Cerca del límite' : '';
+  const left = pct > 100 ? `excedido por ${money(used - limit)}` : `quedan ${money(limit - used)}`;
+  const status = pct > 100 ? 'Límite superado' : pct >= 80 ? 'Cerca del límite' : '';
   return `<div class="meter ${cls}">
-    <div class="budget-summary"><span>${ICONS[cat] || ''} ${esc(cat)}</span><span class="budget-amount small muted">${money(used)} de ${money(limit)} · ${Math.round(pct)}%</span></div>
+    <div class="budget-summary"><span class="budget-name">${CATS[cat] ? catIcon(cat, 'sm') : ''}${esc(cat)}</span><span class="budget-amount small muted">${money(used)} de ${money(limit)} · ${left}</span></div>
     <div class="bar" role="img" aria-label="${Math.round(pct)}% del presupuesto de ${esc(cat)}"><span style="width:${Math.min(100, pct)}%"></span></div>
     ${status ? `<div class="status">${status}</div>` : ''}
   </div>`;
@@ -214,7 +269,7 @@ function categoryBars(expenses) {
   }
   const max = Math.max(...rows.map((r) => r[1]));
   return `<div class="hbars">${rows.map(([c, v]) => `<button class="hbar" data-action="filter-cat" data-cat="${esc(c)}" title="Ver movimientos de ${esc(c)}">
-      <span class="name">${ICONS[c] || '📦'} ${esc(c)}</span>
+      <span class="name">${catIcon(c, 'sm')}<span>${esc(c)}</span></span>
       <span class="track"><span class="fill" style="width:${(v / max) * 100}%"></span></span>
       <span class="val num">${money(v)} · ${Math.round((v / total) * 100)}%</span>
     </button>`).join('')}</div>`;
@@ -222,30 +277,81 @@ function categoryBars(expenses) {
 
 // ---------- Vistas ----------
 
-function previewHtml() {
+/** Monedas del selector; conserva la del movimiento aunque no esté en la lista corta. */
+const currencyOpts = (sel) => opts([...new Set([...S.currencies, sel].filter(Boolean))], sel);
+
+function previewSummary(it) {
+  const amount = Number(it.amount);
+  const when = /^\d{4}-\d{2}-\d{2}$/.test(it.date || '') ? (it.date === today() ? 'hoy' : dayLabel(it.date)) : 'hoy';
+  return `${catIcon(it.category)}
+    <span class="grow"><div class="item-title">${esc(it.description || it.category)}</div><div class="item-meta">${esc(it.category)} · ${esc(when)}</div></span>
+    <span class="item-amount num ${it.type === 'income' ? 'pos' : ''}">${it.type === 'income' ? '+' : '−'}${Number.isFinite(amount) ? safeMoney(amount, it.currency || base()) : ''}</span>
+    ${svg(UI.chev, 'i chev')}`;
+}
+
+function previewHtml(open = new Set()) {
   if (!ui.preview) return '';
   if (!ui.preview.length) return '<p class="muted small" style="margin-top:12px">No encontré movimientos en ese texto. Prueba con algo como «almuerzo 20 mil».</p>';
+  const n = ui.preview.length;
   return `<div class="preview">
-    <div class="row between"><strong>${ui.preview.length} movimiento(s) detectado(s)</strong><span class="chip">${ui.engine === 'ia' ? '✨ Analizado con IA' : 'Analizador local'}</span></div>
-    ${ui.preview.map((it, i) => `<div class="preview-item" data-i="${i}">
-      <div class="row between nowrap">
-        <div class="seg" role="group" aria-label="Tipo">
-          <button type="button" data-action="pv-type" data-i="${i}" data-type="expense" aria-pressed="${it.type !== 'income'}">Gasto</button>
-          <button type="button" data-action="pv-type" data-i="${i}" data-type="income" aria-pressed="${it.type === 'income'}">Ingreso</button>
+    <div class="row between"><strong>${n} movimiento${n === 1 ? '' : 's'} detectado${n === 1 ? '' : 's'}</strong><span class="chip">${ui.engine === 'ia' ? 'Analizado con IA' : 'Analizador local'}</span></div>
+    ${ui.preview.map((it, i) => `<details class="preview-item" data-i="${i}" ${open.has(i) ? 'open' : ''}>
+      <summary>${previewSummary(it)}</summary>
+      <div class="preview-body">
+        <div class="row between nowrap">
+          <div class="seg" role="group" aria-label="Tipo">
+            <button type="button" data-action="pv-type" data-i="${i}" data-type="expense" aria-pressed="${it.type !== 'income'}">Gasto</button>
+            <button type="button" data-action="pv-type" data-i="${i}" data-type="income" aria-pressed="${it.type === 'income'}">Ingreso</button>
+          </div>
+          <button type="button" class="btn icon danger" data-action="pv-remove" data-i="${i}" aria-label="Quitar este movimiento">${ico('trash')}</button>
         </div>
-        <button class="btn ghost icon" data-action="pv-remove" data-i="${i}" aria-label="Quitar">✕</button>
+        <div class="fields">
+          <label style="grid-column:span 2">Descripción<input data-f="description" value="${esc(it.description)}"></label>
+          <label>Monto<input data-f="amount" type="number" step="any" min="0" inputmode="decimal" value="${esc(it.amount)}"></label>
+          <label>Moneda<select data-f="currency">${currencyOpts(it.currency)}</select></label>
+          <label>Categoría<select data-f="category">${catOpts(it.type, it.category)}</select></label>
+          <label>Fecha<input data-f="date" type="date" value="${esc(it.date)}"></label>
+          <label>Etiquetas<input data-f="tags" value="${esc((it.tags || []).join(' '))}" placeholder="viaje trabajo"></label>
+        </div>
       </div>
-      <div class="fields">
-        <label style="grid-column:span 2">Descripción<input data-f="description" value="${esc(it.description)}"></label>
-        <label>Monto<input data-f="amount" type="number" step="any" min="0" inputmode="decimal" value="${it.amount}"></label>
-        <label>Moneda<select data-f="currency">${opts(S.currencies, it.currency)}</select></label>
-        <label>Categoría<select data-f="category">${catOpts(it.type, it.category)}</select></label>
-        <label>Fecha<input data-f="date" type="date" value="${esc(it.date)}"></label>
-        <label>Etiquetas<input data-f="tags" value="${esc((it.tags || []).join(' '))}" placeholder="viaje trabajo"></label>
-      </div>
-    </div>`).join('')}
-    <div class="row"><button class="btn primary" data-action="pv-save">Guardar ${ui.preview.length} movimiento(s)</button><button class="btn ghost" data-action="pv-cancel">Descartar</button></div>
+    </details>`).join('')}
+    <p class="muted small">Toca un movimiento para corregirlo antes de guardar.</p>
+    <div class="row nowrap"><button class="btn primary grow" data-action="pv-save">Guardar ${n}</button><button class="btn" data-action="pv-cancel">Descartar</button></div>
   </div>`;
+}
+
+function renderPreview(keepOpen = true) {
+  const box = $('#preview');
+  if (!box) return;
+  const open = new Set(keepOpen ? [...box.querySelectorAll('.preview-item[open]')].map((el) => +el.dataset.i) : []);
+  box.innerHTML = previewHtml(open);
+}
+
+function openCapture() {
+  const d = $('#dialog');
+  d.innerHTML = `<div class="sheet-head"><h2 id="dialog-title">Registrar</h2><button type="button" class="btn icon" data-action="close" aria-label="Cerrar">${ico('close')}</button></div>
+    <textarea id="capture" rows="2" placeholder="Ej.: ayer 25 mil en almuerzo y 12 mil en taxi #trabajo" aria-label="Describe tus gastos o ingresos"></textarea>
+    <div class="capture-actions">
+      <button type="button" class="btn primary" data-action="analyze" id="analyze">Analizar</button>
+      <button type="button" class="btn mic" data-action="mic" id="mic">${ico('mic')} Dictar</button>
+      <button type="button" class="btn ghost" data-action="new">Formulario manual</button>
+    </div>
+    <p class="muted small" style="margin-top:10px">Puedes escribir o decir varios movimientos en una sola frase.</p>
+    <div id="preview">${previewHtml()}</div>`;
+  $('#capture').value = ui.captureText;
+  showDialog();
+  $('#capture').focus();
+}
+
+function openMore() {
+  const item = (view, icon, label) => `<button type="button" data-action="go" data-view="${view}"><span class="cat" style="--cat:#2563eb">${ico(icon)}</span>${label}</button>`;
+  $('#dialog').innerHTML = `<div class="sheet-head"><h2 id="dialog-title">Más</h2><button type="button" class="btn icon" data-action="close" aria-label="Cerrar">${ico('close')}</button></div>
+    <div class="menu-list">
+      ${item('listas', 'users', 'Listas compartidas')}
+      ${item('ajustes', 'settings', 'Ajustes')}
+      ${S.cloud ? `<button type="button" data-action="logout"><span class="cat" style="--cat:#64748b">${ico('logout')}</span>Cerrar sesión</button>` : ''}
+    </div>`;
+  showDialog();
 }
 
 function viewInicio() {
@@ -262,37 +368,35 @@ function viewInicio() {
   const budgets = Object.entries(S.budgets);
   const recent = [...S.transactions].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)).slice(0, 6);
   const upcoming = S.recurring.filter((r) => r.active).sort((a, b) => a.nextDate.localeCompare(b.nextDate)).slice(0, 4);
+  const month = new Date().toLocaleDateString('es', { month: 'long' });
 
   const cards = [];
-  if (w.has('resumen')) cards.push(`<section class="card">
-      <div class="tiles">
-        <div class="tile"><div class="label">Ingresos</div><div class="value">${money(inc)}</div></div>
-        <div class="tile"><div class="label">Gastos</div><div class="value">${money(out)}</div><div class="delta">${delta === null ? '&nbsp;' : `${delta > 0 ? '▲' : delta < 0 ? '▼' : '='} ${Math.abs(delta)}% vs. mes anterior`}</div></div>
-        <div class="tile"><div class="label">Balance</div><div class="value ${inc - out < 0 ? 'neg' : ''}">${money(inc - out)}</div></div>
-      </div></section>`);
-  if (w.has('categorias')) cards.push(`<section class="card half"><h2>Gastos por categoría</h2>${categoryBars(exp)}</section>`);
-  if (w.has('tendencia')) cards.push(`<section class="card half"><h2>Ingresos y gastos, últimos 6 meses</h2>${trendChart()}</section>`);
-  if (w.has('presupuestos')) cards.push(`<section class="card half"><div class="row between"><h2>Presupuestos</h2><button class="btn ghost small" data-action="go" data-view="presupuestos">Editar</button></div>
+  if (w.has('presupuestos')) cards.push(`<section class="card half"><div class="row between"><h2>Presupuestos</h2><button class="btn ghost small" data-action="go" data-view="plan" data-tab="limites">Editar</button></div>
       ${budgets.length ? budgets.map(([c, lim]) => meter(c, byCat[c] || 0, lim)).join('') : '<p class="empty">Define un límite mensual por categoría para ver tu avance.</p>'}</section>`);
   if (w.has('recientes')) cards.push(`<section class="card half"><div class="row between"><h2>Últimos movimientos</h2><button class="btn ghost small" data-action="go" data-view="movimientos">Ver todos</button></div>
       ${recent.length ? recent.map(txRow).join('') : '<p class="empty">Todavía no hay movimientos.</p>'}</section>`);
-  if (w.has('recurrentes') && upcoming.length) cards.push(`<section class="card half"><h2>Próximos recurrentes</h2>
-      ${upcoming.map((r) => `<div class="balance"><span>${ICONS[r.category] || '🔁'} ${esc(r.description)} <span class="muted small">· ${dayLabel(r.nextDate)}</span></span><span class="num">${r.type === 'income' ? '+' : '−'}${money(r.amount, r.currency)}</span></div>`).join('')}</section>`);
+  if (w.has('categorias')) cards.push(`<section class="card half"><h2>Gastos por categoría</h2>${categoryBars(exp)}</section>`);
+  if (w.has('tendencia')) cards.push(`<section class="card half"><h2>Ingresos y gastos, últimos 6 meses</h2>${trendChart()}</section>`);
+  if (w.has('recurrentes') && upcoming.length) cards.push(`<section class="card half"><div class="row between"><h2>Próximos cobros</h2><button class="btn ghost small" data-action="go" data-view="plan" data-tab="recurrentes">Ver todos</button></div>
+      ${upcoming.map((r) => `<div class="balance"><span class="row nowrap">${catIcon(r.category, 'sm')}<span>${esc(r.description)} <span class="muted small">· ${dayLabel(r.nextDate)}</span></span></span><span class="num">${r.type === 'income' ? '+' : '−'}${safeMoney(r.amount, r.currency)}</span></div>`).join('')}</section>`);
+  if (S.lists.length) cards.push(`<section class="card half"><div class="row between"><h2>Listas compartidas</h2><button class="btn ghost small" data-action="go" data-view="listas">Ver todas</button></div>
+      ${S.lists.slice(0, 3).map(listRow).join('')}</section>`);
 
-  return `<div class="head"><h1>Inicio</h1></div>
+  const hero = w.has('resumen') ? `<section class="hero">
+      <div class="label">Balance de ${esc(month)}</div>
+      <div class="value num ${inc - out < 0 ? 'neg' : ''}">${money(inc - out)}</div>
+      <div class="flows"><span class="in num"><small>Ingresos</small>+${money(inc)}</span><span class="out num"><small>Gastos</small>−${money(out)}</span></div>
+      ${delta === null ? '' : `<div class="delta">${delta === 0 ? 'Gastas lo mismo que el mes anterior' : `Gastas ${Math.abs(delta)}% ${delta > 0 ? 'más' : 'menos'} que el mes anterior`}</div>`}
+    </section>` : '';
+
+  return `${head('Hola', { sub: monthLabel(currentMonth) })}
   <div class="grid">
-    <section class="card capture">
-      <h2>Registrar con voz o texto</h2>
-      <textarea id="capture" rows="2" placeholder="Ej.: ayer 25 mil en almuerzo y 12 mil en taxi #trabajo" aria-label="Describe tus gastos o ingresos"></textarea>
-      <div class="actions">
-        <button class="btn primary" data-action="analyze" id="analyze">Analizar</button>
-        <button class="btn mic ${ui.listening ? 'rec' : ''}" data-action="mic" id="mic">🎙️ ${ui.listening ? 'Escuchando…' : 'Dictar'}</button>
-        <button class="btn ghost" data-action="new">Formulario manual</button>
-        <span class="muted small">Puedes decir varios movimientos en una sola frase.</span>
-      </div>
-      <div id="preview">${previewHtml()}</div>
-    </section>
-    ${S.transactions.length ? cards.join('') : `<section class="card"><p class="empty">Aún no tienes movimientos. Escribe o dicta el primero arriba, o <button class="btn" data-action="demo">carga datos de ejemplo</button></p></section>`}
+    ${hero}
+    <div class="capture-bar">
+      <button class="capture-open" data-action="capture">Escribe un gasto: «almuerzo 20 mil»</button>
+      <button class="mic-btn" data-action="capture-mic" aria-label="Dictar un movimiento">${ico('mic')}</button>
+    </div>
+    ${S.transactions.length ? cards.join('') : `<section class="card"><p class="empty">Aún no tienes movimientos. Registra el primero con el botón de arriba, o <button class="btn" data-action="demo">carga datos de ejemplo</button></p></section>`}
   </div>`;
 }
 
@@ -311,16 +415,18 @@ function txListHtml() {
   if (!list.length) return '<p class="empty">No hay movimientos con esos filtros.</p>';
   const inc = sum(list.filter((t) => t.type === 'income'));
   const exp = sum(list.filter((t) => t.type === 'expense'));
-  let html = `<p class="small muted">${list.length} movimiento(s) · Ingresos ${money(inc)} · Gastos ${money(exp)}</p>`;
+  let html = `<p class="small muted tx-summary">${list.length} movimiento(s) · Ingresos ${money(inc)} · Gastos ${money(exp)}</p>`;
   let day = '';
   for (const t of list.slice(0, 400)) {
     if (t.date !== day) {
+      if (day) html += '</div>';
       day = t.date;
       const net = sum(list.filter((x) => x.date === day), (x) => (x.type === 'income' ? x.amountBase : -x.amountBase));
-      html += `<div class="day"><span>${dayLabel(day)}</span><span class="num">${money(net)}</span></div>`;
+      html += `<div class="day"><span>${day === today() ? 'Hoy' : dayLabel(day)}</span><span class="num">${net > 0 ? '+' : ''}${money(net)}</span></div><div class="group">`;
     }
     html += txRow(t);
   }
+  html += '</div>';
   if (list.length > 400) html += '<p class="empty small">Se muestran los primeros 400. Usa los filtros para acotar.</p>';
   return html;
 }
@@ -330,36 +436,61 @@ function viewMovimientos() {
   const months = [...new Set(S.transactions.map((t) => t.date.slice(0, 7)))].sort().reverse();
   const tags = [...new Set(S.transactions.flatMap((t) => t.tags))].sort();
   const cats = [...S.categories.expense, ...S.categories.income];
-  return `<div class="head"><h1>Movimientos</h1>
-    <button class="btn primary" data-action="new">＋ Nuevo</button>
+  const typeChip = (v, l) => `<button class="chip" data-action="f-type" data-type="${v}" aria-pressed="${f.type === v}">${l}</button>`;
+  return `${head('Movimientos', { extra: `<button class="btn primary" data-action="new">${ico('plus')} Nuevo</button>` })}
+  <div class="toolbar">
+    <input type="search" id="q" placeholder="Buscar por descripción, #etiqueta o monto" value="${esc(f.q)}" aria-label="Buscar">
+    <select data-filter="category" aria-label="Categoría">${opts([['', 'Todas las categorías'], ...cats], f.category)}</select>
+    <select data-filter="month" aria-label="Mes">${opts([['', 'Todos los meses'], ...months.map((m) => [m, monthLabel(m)])], f.month)}</select>
   </div>
-  <section class="card">
-    <div class="toolbar">
-      <input type="search" id="q" placeholder="Buscar por descripción, #etiqueta o monto" value="${esc(f.q)}" aria-label="Buscar">
-      <select data-filter="type" aria-label="Tipo">${opts([['', 'Todos los tipos'], ['expense', 'Gastos'], ['income', 'Ingresos']], f.type)}</select>
-      <select data-filter="category" aria-label="Categoría">${opts([['', 'Todas las categorías'], ...cats], f.category)}</select>
-      <select data-filter="month" aria-label="Mes">${opts([['', 'Todos los meses'], ...months.map((m) => [m, monthLabel(m)])], f.month)}</select>
-    </div>
-    ${tags.length ? `<div class="row" style="gap:6px;margin-bottom:6px">${tags.map((g) => `<button class="chip" data-action="tag" data-tag="${esc(g)}" aria-pressed="${f.tag === g}">#${esc(g)}</button>`).join('')}</div>` : ''}
-    <div id="tx-list">${txListHtml()}</div>
-  </section>`;
+  <div class="chips">${typeChip('', 'Todo')}${typeChip('expense', 'Gastos')}${typeChip('income', 'Ingresos')}${tags.map((g) => `<button class="chip" data-action="tag" data-tag="${esc(g)}" aria-pressed="${f.tag === g}">#${esc(g)}</button>`).join('')}</div>
+  <div id="tx-list">${txListHtml()}</div>`;
 }
 
-function viewPresupuestos() {
+function planLimits() {
   const by = {};
   S.transactions.filter((t) => t.type === 'expense' && t.date.startsWith(ui.budgetMonth)).forEach((t) => { by[t.category] = (by[t.category] || 0) + t.amountBase; });
   const totalLimit = sum(Object.values(S.budgets), (v) => v);
   const totalUsed = sum(Object.keys(S.budgets), (c) => by[c] || 0);
-  return `<div class="head budget-head"><h1>Presupuestos</h1>${monthPicker()}</div>
+  return `<div class="plan-month">${monthPicker()}</div>
   <form class="card" data-form="budgets">
     <p class="muted small budget-intro">El mes seleccionado muestra el gasto de ese periodo. Los límites en ${base()} se aplican todos los meses.</p>
     ${totalLimit ? `<div style="margin-bottom:14px">${meter('Total presupuestado', totalUsed, totalLimit)}</div>` : ''}
     ${S.categories.expense.map((c) => `<div class="budget-row">
-      <div>${S.budgets[c] ? meter(c, by[c] || 0, S.budgets[c]) : `<div class="budget-summary"><span>${ICONS[c]} ${esc(c)}</span><span class="budget-amount small muted">${money(by[c] || 0)} gastado</span></div>`}</div>
+      <div>${S.budgets[c] ? meter(c, by[c] || 0, S.budgets[c]) : `<div class="budget-summary"><span class="budget-name">${catIcon(c, 'sm')}${esc(c)}</span><span class="budget-amount small muted">${money(by[c] || 0)} gastado</span></div>`}</div>
       <label>Límite mensual<input name="${esc(c)}" type="number" min="0" step="any" inputmode="decimal" placeholder="Sin límite" value="${S.budgets[c] ?? ''}" aria-label="Límite para ${esc(c)}"></label>
     </div>`).join('')}
     <div class="row" style="margin-top:14px"><button class="btn primary">Guardar presupuestos</button></div>
   </form>`;
+}
+
+function planRecurring() {
+  const rows = [...S.recurring].sort((a, b) => Number(b.active) - Number(a.active) || a.nextDate.localeCompare(b.nextDate));
+  const badge = (r) => {
+    const [y, m, d] = r.nextDate.split('-').map(Number);
+    const mon = new Date(y, m - 1, d).toLocaleDateString('es', { month: 'short' }).replace('.', '');
+    return `<span class="date-badge ${r.active ? '' : 'off'}" aria-hidden="true"><b>${d}</b><small>${esc(mon)}</small></span>`;
+  };
+  return `<div class="stack">
+    <div class="section-action"><button class="btn primary" data-action="rec-new">${ico('plus')} Agregar recurrente</button></div>
+    <section class="card">
+      <h2>Próximos cobros e ingresos</h2>
+      ${rows.length ? rows.map((r) => `<div class="balance record-row">
+        <span class="grow">${badge(r)}<span><strong>${esc(r.description)}</strong>
+          <div class="small muted">${FREQ[r.frequency]} · ${r.active ? dayLabel(r.nextDate) : 'en pausa'} · ${esc(r.category)}</div></span></span>
+        <span class="row record-actions"><span class="num">${r.type === 'income' ? '+' : '−'}${safeMoney(r.amount, r.currency)}</span>
+          <button class="btn icon" data-action="rec-toggle" data-id="${esc(r.id)}" data-active="${r.active}" aria-label="${r.active ? 'Pausar' : 'Reanudar'}">${ico(r.active ? 'pause' : 'play')}</button>
+          <button class="btn icon danger" data-action="rec-del" data-id="${esc(r.id)}" aria-label="Eliminar">${ico('trash')}</button></span>
+      </div>`).join('') : '<p class="empty">No hay transacciones recurrentes.</p>'}
+    </section>
+  </div>`;
+}
+
+function viewPlan() {
+  const tab = (v, l) => `<button data-action="plan-tab" data-tab="${v}" aria-pressed="${ui.planTab === v}">${l}</button>`;
+  return `${head('Plan')}
+  <div class="seg wide" role="group" aria-label="Sección del plan">${tab('limites', 'Límites')}${tab('recurrentes', 'Recurrentes')}</div>
+  ${ui.planTab === 'limites' ? planLimits() : planRecurring()}`;
 }
 
 function openRecurringDialog() {
@@ -374,23 +505,6 @@ function openRecurringDialog() {
         <label>Próxima fecha<input name="nextDate" type="date" value="${today()}" required></label>
       </div>
       <p class="muted small form-note">Si eliges hoy o una fecha anterior, se registrarán los movimientos pendientes al guardar.</p>`, 'Agregar recurrente');
-}
-
-function viewRecurrentes() {
-  return `<div class="head"><h1>Recurrentes</h1></div>
-  <div class="stack">
-    <div class="section-action"><button class="btn primary" data-action="rec-new">＋ Agregar recurrente</button></div>
-    <section class="card">
-      <h2>Programadas</h2>
-      ${S.recurring.length ? S.recurring.map((r) => `<div class="balance record-row">
-        <span class="grow">${ICONS[r.category] || '🔁'} <strong>${esc(r.description)}</strong>
-          <div class="small muted">${FREQ[r.frequency]} · ${r.active ? 'próxima: ' + dayLabel(r.nextDate) : 'en pausa'} · ${esc(r.category)}</div></span>
-        <span class="row record-actions"><span class="num">${r.type === 'income' ? '+' : '−'}${money(r.amount, r.currency)}</span>
-          <button class="btn ghost icon" data-action="rec-toggle" data-id="${r.id}" data-active="${r.active}" aria-label="${r.active ? 'Pausar' : 'Reanudar'}">${r.active ? '⏸' : '▶️'}</button>
-          <button class="btn ghost icon danger" data-action="rec-del" data-id="${r.id}" aria-label="Eliminar">🗑</button></span>
-      </div>`).join('') : '<p class="empty">No hay transacciones recurrentes.</p>'}
-    </section>
-  </div>`;
 }
 
 function balances(list) {
@@ -424,26 +538,28 @@ function viewLista() {
   const b = balances(l);
   const pays = settlements(b);
   const real = l.expenses.filter((e) => !e.settlement);
+  const who = (name) => avatar(name, Math.max(0, l.members.indexOf(name)));
   return `<div class="head">
-    <div class="row">${sharedCode ? '' : '<button class="btn ghost icon" data-action="list-back" aria-label="Volver">‹</button>'}<h1>${esc(l.name)}</h1></div>
-    <div class="row"><button class="btn" data-action="list-share">🔗 ${S?.cloud || l.cloud ? 'Copiar enlace privado' : 'Copiar enlace'}</button>${sharedCode ? '' : '<button class="btn danger" data-action="list-del">Eliminar</button>'}</div>
+    <div class="row nowrap">${sharedCode ? '' : `<button class="btn icon" data-action="list-back" aria-label="Volver a las listas">${ico('back')}</button>`}<h1>${esc(l.name)}</h1></div>
+    <div class="row"><button class="btn" data-action="list-share">${ico('link')} ${S?.cloud || l.cloud ? 'Copiar enlace privado' : 'Copiar enlace'}</button>${sharedCode ? '' : `<button class="btn icon danger" data-action="list-del" aria-label="Eliminar lista">${ico('trash')}</button>`}</div>
   </div>
+  <p class="muted" style="margin:-10px 0 16px">${l.members.length} personas · total ${money(sum(real, (e) => e.amount))}</p>
   <div class="grid">
-    <div class="section-action"><button class="btn primary" data-action="list-expense-new">＋ Agregar gasto</button></div>
-    <section class="card">
+    <div class="section-action"><button class="btn primary" data-action="list-expense-new">${ico('plus')} Agregar gasto compartido</button></div>
+    <section class="card half">
       <h2>Saldos</h2>
-      ${l.members.map((m) => `<div class="balance"><span>${esc(m)}</span><span class="num ${b[m] > 0.5 ? 'pos' : b[m] < -0.5 ? 'neg' : 'muted'}">${b[m] > 0.5 ? 'le deben ' + money(b[m]) : b[m] < -0.5 ? 'debe ' + money(-b[m]) : 'al día'}</span></div>`).join('')}
-      <h2 style="margin:16px 0 8px">Cómo saldar</h2>
+      ${l.members.map((m) => `<div class="balance"><span class="row nowrap">${who(m)}<strong>${esc(m)}</strong></span><span class="num ${b[m] > 0.5 ? 'pos' : b[m] < -0.5 ? 'neg' : 'muted'}">${b[m] > 0.5 ? 'le deben ' + money(b[m]) : b[m] < -0.5 ? 'debe ' + money(-b[m]) : 'al día'}</span></div>`).join('')}
+      <h2 style="margin:18px 0 4px">Cómo saldar</h2>
       ${pays.length ? pays.map((p) => `<div class="balance"><span><strong>${esc(p.from)}</strong> le paga a <strong>${esc(p.to)}</strong> <span class="num">${money(p.amount)}</span></span>
-        <button class="btn small" data-action="list-settle" data-from="${esc(p.from)}" data-to="${esc(p.to)}" data-amount="${p.amount}">Marcar pagado</button></div>`).join('') : '<p class="muted small">Todo está saldado. 🎉</p>'}
-      <div class="row form-note"><button class="btn" data-action="list-member-new">Agregar persona</button></div>
+        <button class="btn small" data-action="list-settle" data-from="${esc(p.from)}" data-to="${esc(p.to)}" data-amount="${p.amount}">Marcar pagado</button></div>`).join('') : '<p class="muted small">Todo está saldado.</p>'}
+      <div class="row form-note"><button class="btn" data-action="list-member-new">${ico('plus')} Agregar persona</button></div>
     </section>
-    <section class="card">
-      <div class="row between"><h2>Gastos de la lista</h2><span class="muted small num">Total ${money(sum(real, (e) => e.amount))}</span></div>
+    <section class="card half">
+      <h2>Gastos de la lista</h2>
       ${l.expenses.length ? [...l.expenses].reverse().map((e) => `<div class="balance record-row">
-        <span class="grow">${e.settlement ? '🤝' : '🧾'} <strong>${esc(e.description)}</strong>
-          <div class="small muted">${e.settlement ? `${esc(e.paidBy)} → ${esc(e.participants[0])}` : `Pagó ${esc(e.paidBy)} · entre ${e.participants.map(esc).join(', ')}`} · ${dayLabel(e.date)}</div></span>
-        <span class="row record-actions"><span class="num">${money(e.amount)}</span><button class="btn ghost icon danger" data-action="list-exp-del" data-id="${e.id}" aria-label="Eliminar">🗑</button></span>
+        <span class="grow"><span class="cat" style="--cat:${e.settlement ? '#059669' : '#64748b'}" aria-hidden="true">${ico(e.settlement ? 'check' : 'receipt')}</span><span><strong>${esc(e.description)}</strong>
+          <div class="small muted">${e.settlement ? `${esc(e.paidBy)} le pagó a ${esc(e.participants[0])}` : `Pagó ${esc(e.paidBy)} · entre ${e.participants.map(esc).join(', ')}`} · ${dayLabel(e.date)}</div></span></span>
+        <span class="row record-actions"><span class="num">${money(e.amount)}</span><button class="btn icon danger" data-action="list-exp-del" data-id="${esc(e.id)}" aria-label="Eliminar">${ico('trash')}</button></span>
       </div>`).join('') : '<p class="empty">Aún no hay gastos en esta lista.</p>'}
     </section>
   </div>`;
@@ -471,17 +587,21 @@ function openListDialog() {
     </div>`, 'Crear lista');
 }
 
+function listRow(l) {
+  return `<button class="tx" data-action="list-open" data-code="${esc(l.code)}">
+    <span class="cat" style="--cat:#2563eb" aria-hidden="true">${ico('users')}</span>
+    <span class="grow"><div class="title">${esc(l.name)}</div><div class="meta">${l.members} personas</div></span>
+    <span class="amount num">${money(l.total)}</span></button>`;
+}
+
 function viewListas() {
   if (ui.list) return viewLista();
-  return `<div class="head"><h1>Listas compartidas</h1></div>
+  return `${head('Listas compartidas')}
   <div class="stack">
-    <div class="section-action"><button class="btn primary" data-action="list-new">＋ Nueva lista</button></div>
+    <div class="section-action"><button class="btn primary" data-action="list-new">${ico('plus')} Nueva lista</button></div>
     <section class="card">
       <h2>Tus listas</h2>
-      ${S.lists.length ? S.lists.map((l) => `<button class="tx" data-action="list-open" data-code="${l.code}">
-        <span class="emoji" aria-hidden="true">👥</span>
-        <span class="grow"><div class="title">${esc(l.name)}</div><div class="meta">${l.members} personas</div></span>
-        <span class="amount num">${money(l.total)}</span></button>`).join('') : '<p class="empty">No tienes listas todavía.</p>'}
+      ${S.lists.length ? S.lists.map(listRow).join('') : '<p class="empty">No tienes listas todavía.</p>'}
     </section>
   </div>`;
 }
@@ -512,10 +632,10 @@ function chatProposal(message) {
 
 function viewAsistente() {
   const badge = ui.chatEngine === 'local' || !S.ai ? 'Modo local' : (S.aiProvider || 'IA configurada');
-  return `<div class="head"><h1>Asistente</h1><span class="chip">${esc(badge)}</span></div>
+  return `${head('Asistente', { extra: `<span class="chip">${esc(badge)}</span>` })}
   <section class="card">
     <div class="chat" id="chat" role="log" aria-label="Conversación con el asistente">
-      ${ui.chat.length ? ui.chat.map((m) => `<div class="msg ${m.role}">${esc(m.text)}${chatProposal(m)}${m.warning ? `<div class="chat-warning">${esc(m.warning)} La respuesta es del modo local.</div>` : ''}</div>`).join('') : `<div class="msg bot">Hola 👋 Puedes preguntarme por tus movimientos, presupuestos, recurrentes y listas compartidas.${S.ai ? ' También puedes pedirme que prepare gastos, límites o pagos recurrentes para que los revises.' : '\n\nEstás en modo local. Las consultas son básicas.'}</div>`}
+      ${ui.chat.length ? ui.chat.map((m) => `<div class="msg ${m.role}">${esc(m.text)}${chatProposal(m)}${m.warning ? `<div class="chat-warning">${esc(m.warning)} La respuesta es del modo local.</div>` : ''}</div>`).join('') : `<div class="msg bot">Hola. Puedes preguntarme por tus movimientos, presupuestos, recurrentes y listas compartidas.${S.ai ? ' También puedes pedirme que prepare gastos, límites o pagos recurrentes para que los revises.' : '\n\nEstás en modo local. Las consultas son básicas.'}</div>`}
     </div>
     <div class="row" style="gap:6px;margin:12px 0">${SUGGESTIONS.map((s) => `<button class="chip" data-action="ask" data-q="${esc(s)}" ${ui.asking ? 'disabled' : ''}>${esc(s)}</button>`).join('')}</div>
     <form class="row nowrap" data-form="ask"><input name="question" placeholder="Escribe tu pregunta…" aria-label="Pregunta" autocomplete="off" maxlength="1000" required><button class="btn primary" ${ui.asking ? 'disabled' : ''}>Enviar</button></form>
@@ -526,7 +646,7 @@ function viewAjustes() {
   const s = S.settings;
   const origin = location.origin;
   const W = [['resumen', 'Resumen del mes'], ['categorias', 'Gastos por categoría'], ['tendencia', 'Tendencia de 6 meses'], ['presupuestos', 'Presupuestos'], ['recientes', 'Últimos movimientos'], ['recurrentes', 'Próximos recurrentes']];
-  return `<div class="head"><h1>Ajustes</h1></div>
+  return `${head('Ajustes')}
   <div class="grid">
     <section class="card half">
       <h2>Apariencia</h2>
@@ -554,22 +674,22 @@ function viewAjustes() {
         <label>Dirección de entrada<input readonly value="${esc(origin)}/api/ingest" onfocus="this.select()"></label>
         <label>Token secreto<span class="row nowrap"><input readonly id="token" type="password" value="${esc(s.token)}"><button type="button" class="btn" data-action="token-show">Ver</button><button type="button" class="btn" data-action="token-copy">Copiar</button></span></label>
       </div>
-      <details><summary>📱 Android: notificaciones bancarias</summary><ol>
+      <details><summary>Android: notificaciones bancarias</summary><ol>
         <li>Instala una app de automatización como MacroDroid o Tasker.</li>
         <li>Crea una regla con disparador «Notificación recibida» de la app de tu banco.</li>
         <li>Acción «Petición HTTP POST» a la dirección de entrada, con la cabecera <code>Authorization: Bearer TU_TOKEN</code>.</li>
         <li>Cuerpo JSON: <code>{"source":"notificacion","title":"[título]","text":"[texto de la notificación]"}</code>.</li>
       </ol></details>
-      <details><summary>🍎 Apple Shortcuts (Atajos)</summary><ol>
+      <details><summary>Apple Shortcuts (Atajos)</summary><ol>
         <li>Crea un atajo con «Solicitar entrada» o «Dictar texto».</li>
         <li>Agrega «Obtener contenido de URL»: método POST a la dirección de entrada, cabecera <code>Authorization: Bearer TU_TOKEN</code>.</li>
         <li>Cuerpo JSON: <code>{"source":"atajo","text":"[texto]"}</code>. Muestra el campo <code>message</code> de la respuesta.</li>
         <li>Opcional: lánzalo con Siri («Oye Siri, registrar gasto») o al usar Apple Pay con una automatización.</li>
       </ol></details>
-      <details><summary>💬 WhatsApp ${S.whatsapp ? '<span class="chip">Configurado</span>' : ''}</summary><ol>
+      <details><summary>WhatsApp ${S.whatsapp ? '<span class="chip">Configurado</span>' : ''}</summary><ol>
         <li>Crea una app en Meta for Developers con el producto WhatsApp (Cloud API).</li>
         <li>Webhook: <code>${esc(origin)}/webhook/whatsapp</code> (debe ser una URL pública HTTPS) y como token de verificación usa tu token secreto.</li>
-        <li>Define <code>WHATSAPP_TOKEN</code>, <code>WHATSAPP_PHONE_ID</code> y <code>WHATSAPP_ALLOWED_NUMBERS</code> en <code>.env</code>.</li>
+        <li>Define <code>WHATSAPP_TOKEN</code>, <code>WHATSAPP_PHONE_ID</code>, <code>WHATSAPP_APP_SECRET</code> y <code>WHATSAPP_ALLOWED_NUMBERS</code> en <code>.env</code>.</li>
         <li>Escribe «almuerzo 20 mil y taxi 12 mil» para registrar, o «? cuánto gasté este mes» para consultar.</li>
       </ol></details>
       <div class="row" style="margin-top:12px"><button class="btn" data-action="token-regen">Generar token nuevo</button></div>
@@ -581,18 +701,29 @@ function viewAjustes() {
   </div>`;
 }
 
-const VIEWS = { inicio: viewInicio, movimientos: viewMovimientos, presupuestos: viewPresupuestos, recurrentes: viewRecurrentes, listas: viewListas, asistente: viewAsistente, ajustes: viewAjustes };
+const VIEWS = { inicio: viewInicio, movimientos: viewMovimientos, plan: viewPlan, listas: viewListas, asistente: viewAsistente, ajustes: viewAjustes };
+
+function navHtml() {
+  const item = ([v, icon, label, desk]) => `<button class="${desk ? 'desk' : ''}" data-action="go" data-view="${v}" ${ui.view === v ? 'aria-current="page"' : ''}><span class="ico">${ico(icon)}</span><span class="nav-lbl">${label}</span></button>`;
+  return `<div class="brand"><img src="/bolsillo-logo-192.png" alt="">Bolsillo</div>
+    ${NAV.slice(0, 2).map(item).join('')}
+    <button class="nav-add" data-action="capture" aria-label="Registrar movimiento"><span class="ico">${ico('plus')}</span><span class="nav-lbl">Registrar</span></button>
+    ${NAV.slice(2).map(item).join('')}`;
+}
 
 function render() {
   document.body.classList.toggle('shared', !!sharedCode);
   if (sharedCode) { $('#main').innerHTML = ui.list ? viewLista() : '<p class="empty">Lista no encontrada.</p>'; return; }
-  $('#nav').innerHTML = `<div class="brand"><img src="/bolsillo-logo-192.png" alt="">Finanzas</div>` +
-    NAV.map(([v, ico, label]) => `<button data-action="go" data-view="${v}" aria-label="${label}" title="${label}" ${ui.view === v ? 'aria-current="page"' : ''}><span class="ico" aria-hidden="true">${ico}</span><span class="nav-lbl">${label}</span></button>`).join('');
-  const draft = $('#capture')?.value;
+  $('#nav').innerHTML = navHtml();
   $('#main').innerHTML = VIEWS[ui.view]();
-  if (draft && $('#capture')) $('#capture').value = draft;
   const chat = $('#chat');
   if (chat) chat.scrollTop = chat.scrollHeight;
+}
+
+function showDialog() {
+  const d = $('#dialog');
+  d.setAttribute('aria-labelledby', 'dialog-title');
+  if (!d.open) d.showModal();
 }
 
 // ---------- Diálogo de movimiento ----------
@@ -607,8 +738,7 @@ function openFormDialog(title, formName, fields, submitLabel) {
       <button type="submit" class="btn primary">${submitLabel}</button>
     </div>
   </form>`;
-  dialog.setAttribute('aria-labelledby', 'dialog-title');
-  dialog.showModal();
+  showDialog();
 }
 
 function openTxDialog(t) {
@@ -622,7 +752,7 @@ function openTxDialog(t) {
       <label>Fecha<input name="date" type="date" value="${esc(t.date)}" required></label>
       <label style="grid-column:1/-1">Descripción<input name="description" value="${esc(t.description)}" required></label>
       <label>Monto<input name="amount" type="number" min="0" step="any" inputmode="decimal" value="${t.amount}" required></label>
-      <label>Moneda<select name="currency">${opts(S.currencies, t.currency)}</select></label>
+      <label>Moneda<select name="currency">${currencyOpts(t.currency)}</select></label>
       <label>Categoría<select name="category">${isNew ? '<option value="">Automática</option>' : ''}${catOpts(t.type, isNew ? '' : t.category)}</select></label>
       <label>Etiquetas<input name="tags" value="${esc(t.tags.join(' '))}" placeholder="viaje trabajo"></label>
     </div>
@@ -633,8 +763,7 @@ function openTxDialog(t) {
       <button class="btn primary">Guardar</button>
     </div>
   </form>`;
-  d.setAttribute('aria-labelledby', 'dialog-title');
-  d.showModal();
+  showDialog();
 }
 
 // ---------- Voz ----------
@@ -652,7 +781,7 @@ function toggleMic() {
   recognition.onresult = (e) => {
     const text = [...e.results].map((r) => r[0].transcript).join(' ');
     const box = $('#capture');
-    if (box) box.value = (start ? start + ' ' : '') + text;
+    if (box) ui.captureText = box.value = (start ? start + ' ' : '') + text;
   };
   recognition.onerror = (e) => { if (e.error !== 'aborted' && e.error !== 'no-speech') toast(e.error === 'not-allowed' ? 'Permite el acceso al micrófono para dictar.' : 'No pude escucharte, intenta de nuevo.'); };
   recognition.onend = () => {
@@ -668,12 +797,14 @@ function setMic() {
   const b = $('#mic');
   if (!b) return;
   b.classList.toggle('rec', ui.listening);
-  b.textContent = ui.listening ? '🎙️ Escuchando…' : '🎙️ Dictar';
+  b.innerHTML = ico('mic') + (ui.listening ? ' Escuchando…' : ' Dictar');
 }
 
 let captureSource = 'manual';
 async function analyze(source = 'manual') {
-  const text = $('#capture').value.trim();
+  const box = $('#capture');
+  if (!box) return;
+  const text = box.value.trim();
   if (!text) return toast('Escribe o dicta un movimiento primero.');
   captureSource = source;
   const btn = $('#analyze');
@@ -684,7 +815,7 @@ async function analyze(source = 'manual') {
     ui.preview = out.items;
     ui.engine = out.engine;
     if (out.warning) toast(out.warning);
-    $('#preview').innerHTML = previewHtml();
+    renderPreview(false);
   } finally { btn.disabled = false; btn.textContent = 'Analizar'; }
 }
 
@@ -758,7 +889,7 @@ const listApi = async (path, o) => { ui.list = { ...(await api(`/api/lists/${ui.
 // ---------- Acciones ----------
 
 const actions = {
-  go(el) { ui.view = el.dataset.view; if (ui.view !== 'listas') ui.list = null; render(); $('#main').focus({ preventScroll: true }); scrollTo(0, 0); },
+  go(el) { ui.view = el.dataset.view; if (el.dataset.tab) ui.planTab = el.dataset.tab; if (ui.view !== 'listas') ui.list = null; if ($('#dialog').open) $('#dialog').close(); render(); $('#main').focus({ preventScroll: true }); scrollTo(0, 0); },
   month(el) {
     ui.budgetMonth = shiftMonth(ui.budgetMonth, +el.dataset.n);
     const draft = formData($('[data-form="budgets"]'));
@@ -768,6 +899,11 @@ const actions = {
     $(`[data-action="month"][data-n="${el.dataset.n}"]`).focus({ preventScroll: true });
   },
   analyze: () => analyze('manual'),
+  capture: openCapture,
+  'capture-mic'() { openCapture(); toggleMic(); },
+  more: openMore,
+  'plan-tab'(el) { ui.planTab = el.dataset.tab; render(); },
+  'f-type'(el) { ui.filters.type = el.dataset.type; render(); },
   mic: toggleMic,
   new: () => openTxDialog(),
   edit(el) { openTxDialog(S.transactions.find((t) => t.id === el.dataset.id)); },
@@ -776,14 +912,15 @@ const actions = {
     await api('/api/transactions/' + el.closest('form').dataset.id, { method: 'DELETE' });
     $('#dialog').close(); toast('Movimiento eliminado'); await reload();
   },
-  'pv-type'(el) { syncPreview(); const it = ui.preview[+el.dataset.i]; it.type = el.dataset.type; if (!S.categories[it.type].includes(it.category)) it.category = S.categories[it.type].at(-1); $('#preview').innerHTML = previewHtml(); },
-  'pv-remove'(el) { syncPreview(); ui.preview.splice(+el.dataset.i, 1); if (!ui.preview.length) ui.preview = null; $('#preview').innerHTML = previewHtml(); },
-  'pv-cancel'() { ui.preview = null; $('#preview').innerHTML = ''; },
+  'pv-type'(el) { syncPreview(); const it = ui.preview[+el.dataset.i]; it.type = el.dataset.type; if (!S.categories[it.type].includes(it.category)) it.category = S.categories[it.type].at(-1); renderPreview(); },
+  'pv-remove'(el) { syncPreview(); ui.preview.splice(+el.dataset.i, 1); if (!ui.preview.length) ui.preview = null; renderPreview(false); },
+  'pv-cancel'() { ui.preview = null; renderPreview(false); },
   async 'pv-save'() {
     syncPreview();
     const { saved } = await api('/api/transactions', { method: 'POST', body: { items: ui.preview, source: captureSource } });
     ui.preview = null;
-    $('#capture').value = '';
+    ui.captureText = '';
+    $('#dialog').close();
     toast(`${saved.length} movimiento(s) guardado(s)`);
     await reload();
   },
@@ -873,12 +1010,18 @@ document.addEventListener('submit', (e) => {
 });
 
 document.addEventListener('input', (e) => {
+  if (e.target.id === 'capture') ui.captureText = e.target.value;
   if (e.target.id === 'q') { ui.filters.q = e.target.value; $('#tx-list').innerHTML = txListHtml(); }
 });
 
 document.addEventListener('change', (e) => {
   const t = e.target;
-  if (t.dataset.filter) { ui.filters[t.dataset.filter] = t.value; render(); }
+  if (t.dataset.f && t.closest('.preview-item')) {
+    // Refleja la corrección en el resumen de la fila sin perder el foco
+    syncPreview();
+    const item = t.closest('.preview-item');
+    item.querySelector('summary').innerHTML = previewSummary(ui.preview[+item.dataset.i]);
+  } else if (t.dataset.filter) { ui.filters[t.dataset.filter] = t.value; render(); }
   else if (t.dataset.retype !== undefined) {
     // Al cambiar gasto/ingreso se actualizan las categorías disponibles
     const sel = t.form.elements.category;
@@ -921,6 +1064,9 @@ document.addEventListener('pointermove', (e) => {
   tip.style.top = Math.max(8, e.clientY - r.height - 12) + 'px';
 });
 
+// Al cerrar la hoja se detiene el dictado en curso
+$('#dialog').addEventListener('close', () => { if (ui.listening) recognition?.stop(); });
+
 // ---------- Inicio ----------
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
@@ -950,13 +1096,13 @@ async function start() {
     return;
   }
   await reload();
-  if (params.get('accion') === 'nuevo') $('#capture')?.focus();
+  if (params.get('accion') === 'nuevo') openCapture();
 }
 
 start().catch((error) => {
   if (error.status === 401) return;
   $('#main').innerHTML = `<section class="card">
-    <h1>No pudimos abrir Finanzas</h1>
+    <h1>No pudimos abrir Bolsillo</h1>
     <p>${esc(navigator.onLine ? error.message : 'Conéctate a internet para cargar tus datos.')}</p>
     <button class="btn primary" id="retry-start">Reintentar</button>
   </section>`;

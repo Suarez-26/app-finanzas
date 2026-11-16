@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Finanzas · Widget</title>
-  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f2f2f7">
-  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000">
+  <title>Bolsillo · Widget</title>
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f6fa">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b1424">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <link rel="icon" href="/bolsillo-logo-192.png" type="image/png">
   <link rel="stylesheet" href="/styles.css">
@@ -23,7 +23,7 @@
     async function load(note = '') {
       const response = await fetch('/api/state');
       if (response.status === 401) {
-        document.getElementById('w').innerHTML = '<section class="card"><p><a href="/">Inicia sesión en Finanzas</a> para abrir el widget.</p></section>';
+        document.getElementById('w').innerHTML = '<section class="card"><p><a href="/">Inicia sesión en Bolsillo</a> para abrir el widget.</p></section>';
         return;
       }
       if (!response.ok) throw new Error('No se pudo cargar el resumen');
@@ -39,12 +39,10 @@
       const top = Object.entries(by).sort((a, b) => b[1] - a[1]).slice(0, 3);
       const max = top[0]?.[1] || 1;
       document.getElementById('w').innerHTML = `
-        <section class="card">
-          <div class="row between"><h2 style="text-transform:capitalize">${d.toLocaleDateString('es', { month: 'long', year: 'numeric' })}</h2><a class="small" href="/">Abrir app</a></div>
-          <div class="tiles" style="margin-top:10px">
-            <div class="tile"><div class="label">Gastos</div><div class="value">${money(sum(exp))}</div></div>
-            <div class="tile"><div class="label">Balance</div><div class="value ${inc - sum(exp) < 0 ? 'neg' : ''}">${money(inc - sum(exp))}</div></div>
-          </div>
+        <section class="hero">
+          <div class="row between"><span class="label">Balance de ${d.toLocaleDateString('es', { month: 'long', year: 'numeric' })}</span><a class="small" href="/" style="color:var(--hero-in)">Abrir app</a></div>
+          <div class="value num ${inc - sum(exp) < 0 ? 'neg' : ''}">${money(inc - sum(exp))}</div>
+          <div class="flows"><span class="in num"><small>Ingresos</small>+${money(inc)}</span><span class="out num"><small>Gastos</small>−${money(sum(exp))}</span></div>
         </section>
         <section class="card"><h2>Top categorías</h2>
           ${top.length ? `<div class="hbars">${top.map(([c, v]) => `<div class="hbar" style="cursor:default"><span class="name">${esc(c)}</span><span class="track"><span class="fill" style="width:${(v / max) * 100}%"></span></span><span class="val num">${money(v)}</span></div>`).join('')}</div>` : '<p class="muted small">Sin gastos este mes.</p>'}
