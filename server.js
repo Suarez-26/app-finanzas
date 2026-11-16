@@ -87,11 +87,17 @@ if (firebase) {
 // ---------- Almacenamiento ----------
 
 const uid = () => crypto.randomBytes(8).toString('hex');
-const DEFAULT_WIDGETS = ['resumen', 'categorias', 'tendencia', 'presupuestos', 'recientes', 'recurrentes'];
+const DEFAULT_WIDGETS = ['resumen', 'cuentas', 'categorias', 'tendencia', 'presupuestos', 'recientes', 'recurrentes'];
+const ACCOUNT_TYPES = ['efectivo', 'banco', 'billetera', 'tarjeta'];
+const defaultEfectivo = (currency = 'COP') => ({
+  id: 'efectivo', name: 'Efectivo', type: 'efectivo', currency, balance: 0, createdAt: new Date().toISOString(),
+});
 
 function freshDb() {
   return {
-    settings: { baseCurrency: 'COP', theme: 'auto', token: crypto.randomBytes(18).toString('base64url'), widgets: DEFAULT_WIDGETS },
+    settings: { baseCurrency: 'COP', theme: 'auto', token: crypto.randomBytes(18).toString('base64url'), widgets: DEFAULT_WIDGETS, defaultAccountId: 'efectivo', customCategories: { expense: [], income: [] } },
+    accounts: [defaultEfectivo('COP')],
+    transfers: [],
     transactions: [],
     budgets: {},
     recurring: [],
@@ -104,7 +110,26 @@ function hydrate(saved) {
   const initial = freshDb();
   if (!saved || !Array.isArray(saved.transactions) || !Array.isArray(saved.recurring) ||
       !Array.isArray(saved.lists) || !saved.settings || !saved.budgets) throw new Error('El archivo de datos no tiene el formato de Finanzas');
-  return { ...initial, ...saved, settings: { ...initial.settings, ...saved.settings } };
+  const hadAccounts = Array.isArray(saved.accounts) && saved.accounts.length > 0;
+  const accounts = hadAccounts ? saved.accounts : [defaultEfectivo(saved.settings.baseCurrency || 'COP')];
+  const transfers = Array.isArray(saved.transfers) ? saved.transfers : [];
+  const settings = {
+    ...initial.settings,
+    ...saved.settings,
+    customCategories: {
+      expense: Array.isArray(saved.settings?.customCategories?.expense) ? saved.settings.customCategories.expense : [],
+      income: Array.isArray(saved.settings?.customCategories?.income) ? saved.settings.customCategories.income : [],
+    },
+  };
+  if (!Array.isArray(saved.accounts) && Array.isArray(saved.settings?.widgets) && !settings.widgets.includes('cuentas')) {
+    const idx = settings.widgets.indexOf('resumen');
+    settings.widgets = [...settings.widgets];
+    settings.widgets.splice(idx >= 0 ? idx + 1 : 0, 0, 'cuentas');
+  }
+  if (!accounts.some((a) => a.id === settings.defaultAccountId)) {
+    settings.defaultAccountId = accounts.find((a) => a.id === 'efectivo')?.id || accounts[0].id;
+  }
+  return { ...initial, ...saved, settings, accounts, transfers };
 }
 
 const existing = await store.load();
@@ -167,6 +192,13 @@ async function convert(amount, from, to) {
   return (amount / rates[from]) * rates[to];
 }
 
+function convertSync(amount, from, to) {
+  if (from === to) return amount;
+  const rates = db.rates?.rates || FALLBACK_RATES;
+  if (!rates[from] || !rates[to]) return amount;
+  return Math.round(((amount / rates[from]) * rates[to]) * 100) / 100;
+}
+
 const fmt = (n, cur = db.settings.baseCurrency) =>
   new Intl.NumberFormat('es-CO', { style: 'currency', currency: cur, maximumFractionDigits: ZERO_DECIMAL.has(cur) ? 0 : 2 }).format(n);
 
@@ -177,20 +209,55 @@ const validDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) 
 const cleanTags = (tags) => [...new Set((Array.isArray(tags) ? tags : String(tags || '').split(/[\s,]+/))
   .map((t) => String(t).replace(/^#/, '').trim().toLowerCase()).filter(Boolean))].slice(0, 10);
 
+function resolveAccount(input, accounts = db.accounts, defaultId = db.settings.defaultAccountId) {
+  if (!Array.isArray(accounts) || !accounts.length) return null;
+  if (input?.accountId === null) return null;
+  if (input?.accountId) {
+    const byId = accounts.find((a) => a.id === input.accountId);
+    if (byId) return byId;
+  }
+  if (input?.account) {
+    const target = norm(String(input.account));
+    const byName = accounts.find((a) => norm(a.name) === target);
+    if (byName) return byName;
+  }
+  return accounts.find((a) => a.id === defaultId) || accounts[0];
+}
+
+function applyTxAccount(tx, sign = 1) {
+  if (!tx?.accountId || !Number.isFinite(tx.amountAccount)) return;
+  const acc = db.accounts.find((a) => a.id === tx.accountId);
+  if (!acc) return;
+  const delta = (tx.type === 'income' ? 1 : -1) * tx.amountAccount * sign;
+  acc.balance = Math.round((acc.balance + delta) * 100) / 100;
+}
+
+function allCategories() {
+  const custom = db.settings.customCategories || {};
+  return {
+    expense: [...EXPENSE_CATEGORIES, ...(Array.isArray(custom.expense) ? custom.expense : [])],
+    income: [...INCOME_CATEGORIES, ...(Array.isArray(custom.income) ? custom.income : [])],
+  };
+}
+
 async function buildTx(input, source = 'manual') {
   const amount = Number(input.amount);
   if (!Number.isFinite(amount) || amount <= 0) throw httpError(400, 'El monto debe ser un número mayor que cero');
   const type = input.type === 'income' ? 'income' : 'expense';
   const currency = String(input.currency || db.settings.baseCurrency).toUpperCase();
   const description = String(input.description || '').trim().slice(0, 120);
-  const cats = type === 'income' ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+  const cats = allCategories()[type];
   const category = cats.includes(input.category) ? input.category : categorize(description, type);
+  const acc = source === 'csv' && !input.accountId && !input.account ? null : resolveAccount(input);
+  const amountAccount = acc ? Math.round((await convert(amount, currency, acc.currency)) * 100) / 100 : null;
   return {
     id: uid(),
     type,
     amount,
     currency,
     amountBase: Math.round((await convert(amount, currency, db.settings.baseCurrency)) * 100) / 100,
+    accountId: acc ? acc.id : null,
+    amountAccount,
     description: description || category,
     category,
     date: validDate(input.date) ? input.date : isoDate(new Date()),
@@ -202,8 +269,12 @@ async function buildTx(input, source = 'manual') {
 
 async function addTransactions(items, source) {
   const built = [];
-  for (const it of items) built.push(await buildTx(it, source));
-  db.transactions.push(...built);
+  for (const it of items) {
+    const tx = await buildTx(it, source);
+    db.transactions.push(tx);
+    applyTxAccount(tx, 1);
+    built.push(tx);
+  }
   save();
   return built;
 }
@@ -239,6 +310,7 @@ async function runRecurring(rules = db.recurring) {
       const tx = await buildTx({ ...r, date: r.nextDate }, 'recurrente');
       tx.recurringId = r.id;
       db.transactions.push(tx);
+      applyTxAccount(tx, 1);
       r.nextDate = advance(r.nextDate, r.frequency, r.anchorDate);
       created++;
     }
@@ -273,12 +345,14 @@ function stageChatDraft(proposal, snapshot, today) {
       const currency = typeof row?.currency === 'string' ? row.currency.trim().toUpperCase() || baseCurrency : baseCurrency;
       if (!description || !positive(row.amount) || !Object.hasOwn(FALLBACK_RATES, currency)) return null;
       const category = EXPENSE_CATEGORIES.includes(row.category) ? row.category : categorize(description, 'expense');
+      const acc = resolveAccount({ account: row.account }, snapshot.accounts, snapshot.settings.defaultAccountId);
+      const accountFields = acc ? { accountId: acc.id, account: acc.name } : {};
       if (draft.action === 'recurring') {
         if (!['daily', 'weekly', 'monthly', 'yearly'].includes(row.frequency) || !validDate(row.date) || row.date < date) return null;
-        draft.items.push({ description, amount: row.amount, currency, category, date: row.date, frequency: row.frequency, recordToday: row.date === date });
+        draft.items.push({ description, amount: row.amount, currency, category, date: row.date, frequency: row.frequency, recordToday: row.date === date, ...accountFields });
       } else {
         if (row.date && !validDate(row.date)) return null;
-        draft.items.push({ description, amount: row.amount, currency, category, date: row.date || date });
+        draft.items.push({ description, amount: row.amount, currency, category, date: row.date || date, ...accountFields });
       }
     }
   }
@@ -320,6 +394,7 @@ async function decideChatDraft(id, decision) {
         const rule = {
           id, description: item.description, amount: item.amount, currency: item.currency, category: item.category,
           type: 'expense', tags: [], frequency: item.frequency, nextDate: item.date, anchorDate: item.date, active: true,
+          accountId: item.accountId || db.settings.defaultAccountId,
         };
         db.recurring.push(rule);
         await runRecurring([rule]);
@@ -329,6 +404,7 @@ async function decideChatDraft(id, decision) {
           if (db.transactions.some(t => t.id === txId)) continue;
           const tx = await buildTx({ ...item, type: 'expense' }, 'chat');
           db.transactions.push({ ...tx, id: txId });
+          applyTxAccount(tx, 1);
         }
       }
       save();
@@ -347,7 +423,7 @@ function summaryLine(tx) {
 /** Punto común para WhatsApp, notificaciones de Android y Apple Shortcuts. */
 async function ingest(text, source) {
   const mode = source === 'notificacion' ? 'bank' : 'text';
-  const { items } = await parseWithAI(text, { baseCurrency: db.settings.baseCurrency, mode });
+  const { items } = await parseWithAI(text, { baseCurrency: db.settings.baseCurrency, mode, accounts: db.accounts });
   if (!items.length) return { saved: [], message: 'No encontré ningún movimiento en el mensaje.' };
   const saved = await addTransactions(items, source);
   return { saved, message: `Registrado (${saved.length}):\n` + saved.map(summaryLine).join('\n') };
@@ -479,29 +555,38 @@ async function loadDemo() {
   const today = new Date();
   const day = (offset) => isoDate(new Date(today.getFullYear(), today.getMonth(), today.getDate() - offset));
   const k = { COP: 1, USD: 1 / 4000, EUR: 1 / 4300, MXN: 1 / 220 }[db.settings.baseCurrency] ?? 1 / 4000;
+  const cur = db.settings.baseCurrency;
+  const roundAmt = (v) => Math.max(1, Math.round(v * k * 100) / 100);
+  const bancolombia = { id: uid(), name: 'Bancolombia', type: 'banco', currency: cur, balance: roundAmt(2500000), createdAt: new Date().toISOString() };
+  const nequi = { id: uid(), name: 'Nequi', type: 'billetera', currency: cur, balance: roundAmt(450000), createdAt: new Date().toISOString() };
+  const efectivo = db.accounts.find((a) => a.id === 'efectivo') || db.accounts[0];
+  if (efectivo) efectivo.balance = roundAmt(250000);
+  if (!db.accounts.some((a) => a.name === 'Bancolombia')) db.accounts.push(bancolombia);
+  if (!db.accounts.some((a) => a.name === 'Nequi')) db.accounts.push(nequi);
+
   const items = [];
-  const add = (offset, type, amount, description, category, tags = []) =>
-    items.push({ type, amount: Math.max(1, Math.round(amount * k * 100) / 100), description, category, date: day(offset), tags });
+  const add = (offset, type, amount, description, category, tags = [], accountId = efectivo?.id) =>
+    items.push({ type, amount: roundAmt(amount), description, category, date: day(offset), tags, accountId });
   for (let m = 0; m < 6; m++) {
     const o = m * 30;
-    add(o + 10, 'income', 4200000 + (m % 2) * 150000, 'Salario', 'Salario');
-    if (m % 2 === 0) add(o + 4, 'income', 650000, 'Proyecto de diseño', 'Freelance', ['cliente']);
-    add(o + 9, 'expense', 1300000, 'Arriendo', 'Vivienda');
-    add(o + 8, 'expense', 185000 + m * 6000, 'Servicios públicos', 'Servicios');
-    add(o + 7, 'expense', 420000 - m * 15000, 'Mercado del mes', 'Mercado');
-    add(o + 6, 'expense', 89000, 'Internet', 'Servicios');
-    add(o + 5, 'expense', 26900, 'Netflix', 'Entretenimiento', ['suscripcion']);
-    add(o + 3, 'expense', 95000 + m * 9000, 'Gasolina', 'Transporte');
-    add(o + 2, 'expense', 64000, 'Cena con amigos', 'Comida', ['salidas']);
-    add(o + 1, 'expense', 18500, 'Almuerzo', 'Comida');
-    add(o + 12, 'expense', 140000 - m * 10000, 'Ropa', 'Compras');
-    add(o + 14, 'expense', 52000, 'Farmacia', 'Salud');
-    add(o + 16, 'expense', 23000, 'Taxi', 'Transporte');
+    add(o + 10, 'income', 4200000 + (m % 2) * 150000, 'Salario', 'Salario', [], bancolombia.id);
+    if (m % 2 === 0) add(o + 4, 'income', 650000, 'Proyecto de diseño', 'Freelance', ['cliente'], bancolombia.id);
+    add(o + 9, 'expense', 1300000, 'Arriendo', 'Vivienda', [], bancolombia.id);
+    add(o + 8, 'expense', 185000 + m * 6000, 'Servicios públicos', 'Servicios', [], bancolombia.id);
+    add(o + 7, 'expense', 420000 - m * 15000, 'Mercado del mes', 'Mercado', [], bancolombia.id);
+    add(o + 6, 'expense', 89000, 'Internet', 'Servicios', [], nequi.id);
+    add(o + 5, 'expense', 26900, 'Netflix', 'Entretenimiento', ['suscripcion'], nequi.id);
+    add(o + 3, 'expense', 95000 + m * 9000, 'Gasolina', 'Transporte', [], nequi.id);
+    add(o + 2, 'expense', 64000, 'Cena con amigos', 'Comida', ['salidas'], nequi.id);
+    add(o + 1, 'expense', 18500, 'Almuerzo', 'Comida', [], efectivo?.id);
+    add(o + 12, 'expense', 140000 - m * 10000, 'Ropa', 'Compras', [], bancolombia.id);
+    add(o + 14, 'expense', 52000, 'Farmacia', 'Salud', [], nequi.id);
+    add(o + 16, 'expense', 23000, 'Taxi', 'Transporte', [], efectivo?.id);
   }
   await addTransactions(items, 'demo');
   db.budgets = { ...db.budgets, Comida: Math.round(450000 * k), Mercado: Math.round(500000 * k), Transporte: Math.round(250000 * k), Entretenimiento: Math.round(120000 * k) };
   if (!db.recurring.length) {
-    db.recurring.push({ id: uid(), type: 'expense', amount: Math.round(26900 * k * 100) / 100 || 1, currency: db.settings.baseCurrency, description: 'Netflix', category: 'Entretenimiento', frequency: 'monthly', nextDate: advance(day(5), 'monthly'), tags: ['suscripcion'], active: true });
+    db.recurring.push({ id: uid(), type: 'expense', amount: roundAmt(26900), currency: cur, description: 'Netflix', category: 'Entretenimiento', frequency: 'monthly', nextDate: advance(day(5), 'monthly'), tags: ['suscripcion'], accountId: nequi.id, active: true });
   }
   if (!db.lists.length) {
     db.lists.push({
@@ -556,11 +641,14 @@ const safeEqual = (a, b) => { const x = Buffer.from(String(a)); const y = Buffer
 function publicState() {
   return {
     settings: db.settings,
+    accounts: db.accounts.map((a) => ({ ...a, balanceBase: convertSync(a.balance, a.currency, db.settings.baseCurrency) })),
+    transfers: db.transfers,
     transactions: db.transactions,
     budgets: db.budgets,
     recurring: db.recurring,
     lists: db.lists.map(({ code, name, members, expenses }) => ({ code, name, members: members.length, total: expenses.filter((e) => !e.settlement).reduce((s, e) => s + e.amount, 0) })),
-    categories: { expense: EXPENSE_CATEGORIES, income: INCOME_CATEGORIES },
+    categories: allCategories(),
+    customCategories: db.settings.customCategories || { expense: [], income: [] },
     cloud: firebase,
     ai: Boolean(aiProviderName()),
     aiProvider: aiProviderName(),
@@ -591,9 +679,125 @@ async function api(req, res, url) {
   if (p === '/api/parse' && M === 'POST') {
     const { text } = await readJson(req);
     if (!String(text || '').trim()) throw httpError(400, 'Escribe o dicta un movimiento');
-    const out = await parseWithAI(String(text).slice(0, 4000), { baseCurrency: db.settings.baseCurrency });
-    out.items = out.items.map((i) => ({ ...i, currency: i.currency || db.settings.baseCurrency }));
+    const out = await parseWithAI(String(text).slice(0, 4000), { baseCurrency: db.settings.baseCurrency, accounts: db.accounts, categories: allCategories() });
+    out.items = out.items.map((i) => i.type === 'transfer'
+      ? { ...i, currency: i.currency || db.settings.baseCurrency, fromAccountId: i.fromAccountId || db.settings.defaultAccountId, toAccountId: i.toAccountId || db.accounts.find((a) => a.id !== (i.fromAccountId || db.settings.defaultAccountId))?.id || '' }
+      : { ...i, currency: i.currency || db.settings.baseCurrency, accountId: i.accountId || db.settings.defaultAccountId });
     return send(res, 200, out);
+  }
+
+  if (p === '/api/categories' && M === 'POST') {
+    const b = await readJson(req);
+    const type = b.type === 'income' ? 'income' : 'expense';
+    const name = String(b.name || '').trim().slice(0, 40);
+    if (!name) throw httpError(400, 'Escribe el nombre de la categoría');
+    const existing = allCategories()[type];
+    if (existing.some((c) => norm(c) === norm(name))) throw httpError(409, 'Ya existe una categoría con ese nombre');
+    db.settings.customCategories ??= { expense: [], income: [] };
+    db.settings.customCategories[type].push(name);
+    save();
+    return send(res, 201, { categories: allCategories(), customCategories: db.settings.customCategories });
+  }
+  if (p === '/api/categories' && M === 'DELETE') {
+    const b = await readJson(req);
+    const type = b.type === 'income' ? 'income' : 'expense';
+    const name = String(b.name || '').trim();
+    const list = db.settings.customCategories?.[type] || [];
+    const idx = list.findIndex((c) => c === name);
+    if (idx < 0) throw httpError(404, 'Categoría personalizada no encontrada');
+    list.splice(idx, 1);
+    save();
+    return send(res, 200, { categories: allCategories(), customCategories: db.settings.customCategories });
+  }
+
+  if (p === '/api/accounts' && M === 'GET') return send(res, 200, db.accounts);
+  if (p === '/api/accounts' && M === 'POST') {
+    const b = await readJson(req);
+    const name = String(b.name || '').trim().slice(0, 40);
+    if (!name) throw httpError(400, 'Ponle un nombre a la cuenta');
+    if (db.accounts.some((a) => norm(a.name) === norm(name))) throw httpError(409, 'Ya existe una cuenta con ese nombre');
+    const type = ACCOUNT_TYPES.includes(b.type) ? b.type : 'banco';
+    const currency = String(b.currency || db.settings.baseCurrency).toUpperCase();
+    const { rates } = await getRates();
+    if (!rates[currency]) throw httpError(400, 'Moneda no soportada');
+    const balance = b.balance === '' || b.balance === undefined ? 0 : Number(b.balance);
+    if (!Number.isFinite(balance)) throw httpError(400, 'Saldo inválido');
+    const acc = { id: uid(), name, type, currency, balance: Math.round(balance * 100) / 100, createdAt: new Date().toISOString() };
+    db.accounts.push(acc);
+    if (b.isDefault) db.settings.defaultAccountId = acc.id;
+    save();
+    return send(res, 201, acc);
+  }
+  if ((m = p.match(/^\/api\/accounts\/(\w+)$/))) {
+    const i = db.accounts.findIndex((a) => a.id === m[1]);
+    if (i < 0) throw httpError(404, 'Cuenta no encontrada');
+    const acc = db.accounts[i];
+    if (M === 'PUT') {
+      const b = await readJson(req);
+      if (b.name !== undefined) {
+        const name = String(b.name).trim().slice(0, 40);
+        if (!name) throw httpError(400, 'El nombre no puede estar vacío');
+        if (db.accounts.some((a) => a.id !== acc.id && norm(a.name) === norm(name))) throw httpError(409, 'Ya existe una cuenta con ese nombre');
+        acc.name = name;
+      }
+      if (b.type !== undefined && ACCOUNT_TYPES.includes(b.type)) acc.type = b.type;
+      if (b.balance !== undefined) {
+        const balance = Number(b.balance);
+        if (!Number.isFinite(balance)) throw httpError(400, 'Saldo inválido');
+        acc.balance = Math.round(balance * 100) / 100;
+      }
+      if (b.isDefault) db.settings.defaultAccountId = acc.id;
+      save();
+      return send(res, 200, acc);
+    }
+    if (M === 'DELETE') {
+      if (db.accounts.length <= 1) throw httpError(409, 'Debes conservar al menos una cuenta');
+      db.accounts.splice(i, 1);
+      if (db.settings.defaultAccountId === acc.id) db.settings.defaultAccountId = db.accounts[0].id;
+      save();
+      return send(res, 200, { ok: true });
+    }
+  }
+
+  if (p === '/api/transfers' && M === 'POST') {
+    const b = await readJson(req);
+    const from = db.accounts.find((a) => a.id === b.fromAccountId);
+    const to = db.accounts.find((a) => a.id === b.toAccountId);
+    if (!from || !to) throw httpError(404, 'Cuenta de origen o destino no encontrada');
+    if (from.id === to.id) throw httpError(400, 'Elige dos cuentas diferentes');
+    const rawAmount = Number(b.amount);
+    if (!Number.isFinite(rawAmount) || rawAmount <= 0) throw httpError(400, 'El monto debe ser mayor que cero');
+    const srcCurrency = String(b.currency || from.currency).toUpperCase();
+    const fromAmount = Math.round((await convert(rawAmount, srcCurrency, from.currency)) * 100) / 100;
+    const toAmount = Math.round((await convert(rawAmount, srcCurrency, to.currency)) * 100) / 100;
+    const tr = {
+      id: uid(),
+      fromAccountId: from.id,
+      toAccountId: to.id,
+      amount: fromAmount,
+      fromCurrency: from.currency,
+      toAmount,
+      toCurrency: to.currency,
+      description: String(b.description || `Transferencia de ${from.name} a ${to.name}`).trim().slice(0, 120),
+      date: validDate(b.date) ? b.date : isoDate(new Date()),
+      createdAt: new Date().toISOString(),
+    };
+    from.balance = Math.round((from.balance - tr.amount) * 100) / 100;
+    to.balance = Math.round((to.balance + tr.toAmount) * 100) / 100;
+    db.transfers.push(tr);
+    save();
+    return send(res, 201, tr);
+  }
+  if ((m = p.match(/^\/api\/transfers\/(\w+)$/)) && M === 'DELETE') {
+    const i = db.transfers.findIndex((t) => t.id === m[1]);
+    if (i < 0) throw httpError(404, 'Transferencia no encontrada');
+    const [tr] = db.transfers.splice(i, 1);
+    const from = db.accounts.find((a) => a.id === tr.fromAccountId);
+    const to = db.accounts.find((a) => a.id === tr.toAccountId);
+    if (from) from.balance = Math.round((from.balance + tr.amount) * 100) / 100;
+    if (to) to.balance = Math.round((to.balance - tr.toAmount) * 100) / 100;
+    save();
+    return send(res, 200, { ok: true });
   }
 
   if (p === '/api/transactions' && M === 'POST') {
@@ -607,17 +811,24 @@ async function api(req, res, url) {
     if (M === 'PUT') {
       const old = db.transactions[i];
       const tx = await buildTx({ ...old, ...(await readJson(req)) }, old.source);
+      applyTxAccount(old, -1);
+      applyTxAccount(tx, 1);
       db.transactions[i] = { ...old, ...tx, id: old.id, source: old.source, createdAt: old.createdAt };
       save();
       return send(res, 200, db.transactions[i]);
     }
-    if (M === 'DELETE') { db.transactions.splice(i, 1); save(); return send(res, 200, { ok: true }); }
+    if (M === 'DELETE') {
+      const [old] = db.transactions.splice(i, 1);
+      applyTxAccount(old, -1);
+      save();
+      return send(res, 200, { ok: true });
+    }
   }
 
   if (p === '/api/budgets' && M === 'PUT') {
     const b = await readJson(req);
     db.budgets = {};
-    for (const c of EXPENSE_CATEGORIES) { const v = Number(b[c]); if (Number.isFinite(v) && v > 0) db.budgets[c] = v; }
+    for (const c of allCategories().expense) { const v = Number(b[c]); if (Number.isFinite(v) && v > 0) db.budgets[c] = v; }
     save();
     return send(res, 200, db.budgets);
   }
@@ -628,7 +839,7 @@ async function api(req, res, url) {
     if (!['daily', 'weekly', 'monthly', 'yearly'].includes(b.frequency)) throw httpError(400, 'Frecuencia inválida');
     if (b.nextDate && !validDate(b.nextDate)) throw httpError(400, 'Fecha inicial inválida');
     const start = b.nextDate || isoDate(new Date());
-    const r = { id: uid(), type: base.type, amount: base.amount, currency: base.currency, description: base.description, category: base.category, tags: base.tags, frequency: b.frequency, nextDate: start, anchorDate: start, active: true };
+    const r = { id: uid(), type: base.type, amount: base.amount, currency: base.currency, description: base.description, category: base.category, tags: base.tags, accountId: base.accountId || db.settings.defaultAccountId, frequency: b.frequency, nextDate: start, anchorDate: start, active: true };
     db.recurring.push(r);
     save();
     await runRecurring();
@@ -682,6 +893,7 @@ async function api(req, res, url) {
     const b = await readJson(req);
     if (['auto', 'light', 'dark'].includes(b.theme)) db.settings.theme = b.theme;
     if (Array.isArray(b.widgets)) db.settings.widgets = b.widgets.filter((w) => DEFAULT_WIDGETS.includes(w));
+    if (b.defaultAccountId && db.accounts.some((a) => a.id === b.defaultAccountId)) db.settings.defaultAccountId = b.defaultAccountId;
     if (b.regenerateToken) db.settings.token = crypto.randomBytes(18).toString('base64url');
     if (b.baseCurrency && b.baseCurrency !== db.settings.baseCurrency) {
       const cur = String(b.baseCurrency).toUpperCase();

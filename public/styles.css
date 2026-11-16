@@ -217,6 +217,10 @@ svg.i { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor;
 .grid { display: grid; gap: 16px; grid-template-columns: repeat(12, minmax(0, 1fr)); }
 .grid > * { grid-column: span 12; min-width: 0; }
 @media (min-width: 900px) { .grid > .half { grid-column: span 6; } }
+.widget { display: flex; flex-direction: column; gap: 10px; }
+.widget > .card { flex: 1; }
+.widget-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 4px; min-height: 28px; }
+.widget-head h2 { margin: 0; }
 .stack { display: grid; gap: 16px; }
 .section-action { display: flex; justify-content: flex-start; }
 
@@ -363,7 +367,8 @@ button.chip[aria-pressed="true"] { background: var(--text); border-color: var(--
 .hero .label { font-size: 14px; color: var(--hero-muted); }
 .hero .value { font-family: var(--display); font-size: clamp(34px, 7vw, 46px); font-weight: 700; letter-spacing: -0.03em; line-height: 1.1; overflow-wrap: anywhere; }
 .hero .value.neg { color: var(--hero-out); }
-.hero .flows { display: flex; gap: 8px 24px; flex-wrap: wrap; margin-top: 6px; font-size: 15px; font-weight: 600; }
+.hero .flows { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-top: 8px; font-size: 16px; font-weight: 600; }
+.hero .flows > span { background: rgba(255, 255, 255, 0.07); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 14px; padding: 11px 14px; }
 .hero .in { color: var(--hero-in); }
 .hero .out { color: var(--hero-out); }
 .hero .flows small { display: block; font-size: 12px; font-weight: 500; color: var(--hero-muted); }
@@ -616,6 +621,11 @@ pre { padding: 10px 12px; overflow-x: auto; margin: 8px 0 0; }
 /* Vista widget */
 .widget-page { max-width: 420px; margin: 0 auto; padding: 16px; display: grid; gap: 14px; }
 .widget-page .card { border-radius: 24px; padding: 16px 18px; }
+
+.amount.neg { color: var(--critical-text); }
+.accounts-list { display: grid; }
+.transfer-history { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
+.transfer-history h3 { font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin: 0 0 8px; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }

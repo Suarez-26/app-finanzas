@@ -77,3 +77,66 @@ test('CSV, recurrentes, guardado y restauración en un destino vacío', { timeou
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('cuentas bancarias, cuenta por defecto Efectivo y transferencias', { timeout: 20000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'finanzas-accounts-'));
+  let app;
+  try {
+    app = await launch(root);
+    let state = await app.call('/api/state');
+    assert.equal(state.settings.defaultAccountId, 'efectivo');
+    assert.equal(state.accounts.length, 1);
+    assert.equal(state.accounts[0].name, 'Efectivo');
+    assert.equal(state.accounts[0].balance, 0);
+
+    // Gasto sin cuenta explícita descuenta de Efectivo
+    const { saved: [tx1] } = await app.call('/api/transactions', { amount: 20000, description: 'Almuerzo', type: 'expense' });
+    assert.equal(tx1.accountId, 'efectivo');
+    state = await app.call('/api/state');
+    assert.equal(state.accounts[0].balance, -20000);
+
+    // Ingreso suma al saldo actual de Efectivo
+    const { saved: [tx2] } = await app.call('/api/transactions', { amount: 100000, description: 'Venta', type: 'income' });
+    state = await app.call('/api/state');
+    assert.equal(state.accounts[0].balance, 80000);
+
+    // Crear cuenta Nequi y transferir desde Efectivo
+    const nequi = await app.call('/api/accounts', { name: 'Nequi', type: 'billetera', currency: 'COP', balance: 50000 });
+    const tr = await app.call('/api/transfers', { fromAccountId: 'efectivo', toAccountId: nequi.id, amount: 30000 });
+    state = await app.call('/api/state');
+    assert.equal(state.accounts.find((a) => a.id === 'efectivo').balance, 50000);
+    assert.equal(state.accounts.find((a) => a.id === nequi.id).balance, 80000);
+
+    // Editar tx1 para que salga de Nequi por 25000: revierte Efectivo (+20000) y descuenta Nequi (-25000)
+    await app.call('/api/transactions/' + tx1.id, { amount: 25000, accountId: nequi.id }, 'PUT');
+    state = await app.call('/api/state');
+    assert.equal(state.accounts.find((a) => a.id === 'efectivo').balance, 70000);
+    assert.equal(state.accounts.find((a) => a.id === nequi.id).balance, 55000);
+
+    // Eliminar tx2 y revertir transferencia
+    await app.call('/api/transactions/' + tx2.id, undefined, 'DELETE');
+    await app.call('/api/transfers/' + tr.id, undefined, 'DELETE');
+    state = await app.call('/api/state');
+    assert.equal(state.accounts.find((a) => a.id === 'efectivo').balance, 0);
+    assert.equal(state.accounts.find((a) => a.id === nequi.id).balance, 25000);
+
+    // El parser detecta Nequi automáticamente
+    const parsed = await app.call('/api/parse', { text: 'café 8 mil con Nequi' });
+    assert.equal(parsed.items[0].accountId, nequi.id);
+
+    // El parser detecta transferencias desde Registrar
+    const parsedTr = await app.call('/api/parse', { text: 'transferí 15 mil de Efectivo a Nequi' });
+    assert.equal(parsedTr.items[0].type, 'transfer');
+    assert.equal(parsedTr.items[0].fromAccountId, 'efectivo');
+    assert.equal(parsedTr.items[0].toAccountId, nequi.id);
+
+    // Categorías personalizadas desde Ajustes
+    const catsRes = await app.call('/api/categories', { type: 'expense', name: 'Suscripciones IA' });
+    assert.ok(catsRes.categories.expense.includes('Suscripciones IA'));
+    const delCatRes = await app.call('/api/categories', { type: 'expense', name: 'Suscripciones IA' }, 'DELETE');
+    assert.ok(!delCatRes.categories.expense.includes('Suscripciones IA'));
+  } finally {
+    if (app) await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

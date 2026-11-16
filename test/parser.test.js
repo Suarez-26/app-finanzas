@@ -37,4 +37,18 @@ eq('Nequi: Recibiste $50.000 de JUAN PEREZ en tu cuenta', [['income', 50000, nul
 eq('Tu código de verificación es 482913', [], { bank: true });
 eq('hola cómo estás', []);
 
+const accs = [{ id: 'efectivo', name: 'Efectivo' }, { id: 'nequi', name: 'Nequi' }, { id: 'bancolombia', name: 'Bancolombia' }];
+const withAcc = p('almuerzo 20 mil con Nequi y me pagaron 100 mil en Bancolombia', { accounts: accs });
+assert.deepEqual(withAcc.map((i) => [i.type, i.amount, i.description, i.accountId]), [
+  ['expense', 20000, 'Almuerzo', 'nequi'],
+  ['income', 100000, 'Otros ingresos', 'bancolombia'],
+]);
+n++;
+
+const trParsed = p('pasé 50 mil de Bancolombia a Nequi', { accounts: accs });
+assert.deepEqual(trParsed.map((i) => [i.type, i.amount, i.fromAccountId, i.toAccountId]), [
+  ['transfer', 50000, 'bancolombia', 'nequi'],
+]);
+n++;
+
 console.log(process.exitCode ? 'Hay pruebas fallidas' : `OK: ${n} casos del parser`);
