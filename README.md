@@ -1,4 +1,4 @@
-# Finanzas
+# Bolsillo
 
 App de finanzas personales con registro por voz y texto natural, IA opcional con OpenAI o Gemini, presupuestos, recurrentes, listas compartidas y automatizaciones.
 
@@ -67,6 +67,9 @@ Render Free entra en reposo tras 15 minutos sin tráfico. La siguiente petición
 | Presupuestos por categoría | Presupuestos |
 | Transacciones recurrentes | Recurrentes (diaria, semanal, mensual, anual) |
 | Consultas y reportes | Asistente |
+| Cuentas con saldo y transferencias | Inicio → **Mis cuentas**; se administran en Ajustes → Cuentas |
+| Categorías personalizadas | Ajustes → Categorías |
+| Presupuestos, gráficos y próximos cobros | Resumen |
 | Listas compartidas y división de gastos | Listas (saldos y pagos sugeridos; enlace para compartir) |
 | Etiquetas y búsqueda | Escribe `#etiqueta` al registrar; filtra en Movimientos |
 | Importar y exportar CSV | Ajustes → Datos |
@@ -151,10 +154,24 @@ Usa la API oficial de WhatsApp Cloud (Meta), que necesita una cuenta de desarrol
 3. Configura el webhook: URL `https://TU-DOMINIO/webhook/whatsapp`, token de verificación = tu token secreto de Ajustes, y suscríbete al campo `messages`.
 4. Escribe al número: «almuerzo 20 mil y taxi 12 mil» registra dos gastos y responde con el resumen. Un mensaje que empieza con `?` es una consulta: «? cuánto gasté este mes».
 
+## Cuentas y transferencias
+
+Cada cuenta (banco, billetera, tarjeta, efectivo o bolsillo) guarda su saldo actual. La app crea **Efectivo** como cuenta predeterminada y puedes cambiarla en **Ajustes → Cuentas**.
+
+- **Gastos e ingresos:** menciona la cuenta al registrar («almuerzo 20 mil con Nequi») o elígela antes de guardar. Si no indicas ninguna se usa la predeterminada; un gasto descuenta del saldo y un ingreso lo suma. Editar o borrar el movimiento revierte ese efecto.
+- **Sin cuenta:** al editar un movimiento puedes elegir «Sin cuenta». Los movimientos anteriores a esta función, y los de una cuenta eliminada, quedan sin cuenta y no cambian ningún saldo.
+- **Transferencias:** «pasé 50 mil de Bancolombia a Nequi» mueve saldo entre dos cuentas sin contarse como gasto ni ingreso, también desde WhatsApp, Atajos y el widget. Un envío a una persona («le transferí 50 mil a Juan») es un gasto.
+- **Bolsillos:** «pasé 100 mil al bolsillo viaje» propone crear ese bolsillo como cuenta nueva al confirmar en la app. Las automatizaciones solo transfieren entre cuentas que ya existen.
+- **Corregir un saldo:** edita la cuenta y escribe el saldo real.
+
+## Categorías personalizadas
+
+En **Ajustes → Categorías** agregas categorías de gasto o ingreso. Al eliminar una, sus movimientos pasan a «Otros» u «Otros ingresos» y se quita su presupuesto.
+
 ## CSV
 
-- **Exportar** genera las columnas `fecha, tipo, descripcion, categoria, monto, moneda, monto_base, etiquetas, origen`.
-- **Importar** acepta separador `,` o `;` y reconoce encabezados comunes (`fecha`, `descripcion`/`concepto`, `monto`/`valor`/`importe`, `tipo`, `categoria`, `moneda`, `etiquetas`). Solo el monto es obligatorio. Si no hay columna `tipo` y existen montos negativos, los negativos son gastos y los positivos ingresos; si no, todo se toma como gasto. La categoría que falte se asigna automáticamente.
+- **Exportar** genera las columnas `fecha, tipo, descripcion, categoria, monto, moneda, monto_base, etiquetas, origen, cuenta`.
+- **Importar** acepta separador `,` o `;` y reconoce encabezados comunes (`fecha`, `descripcion`/`concepto`, `monto`/`valor`/`importe`, `tipo`, `categoria`, `moneda`, `etiquetas`, `cuenta`). Solo el monto es obligatorio. Una fila con `cuenta` se asigna a la cuenta con ese nombre y ajusta su saldo; sin esa columna queda sin cuenta. Si no hay columna `tipo` y existen montos negativos, los negativos son gastos y los positivos ingresos; si no, todo se toma como gasto. La categoría que falte se asigna automáticamente.
 - Antes de importar, la app indica cuántas filas nuevas guardará y cuántos posibles duplicados omitirá. Compara fecha, tipo, monto, moneda y descripción. Conserva repeticiones dentro del archivo que todavía no estén registradas.
 
 ## Estructura
