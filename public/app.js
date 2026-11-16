@@ -14,6 +14,7 @@ const ui = {
   view: 'inicio',
   prevView: 'inicio',
   txDetailId: null,
+  trDetailId: null,
   hideDetailAmount: false,
   budgetMonth: today().slice(0, 7),
   preview: null,
@@ -72,6 +73,7 @@ const ACCOUNT_TYPES = {
   banco: ['Banco', '#2563eb', 'bank'],
   billetera: ['Billetera', '#7c3aed', 'wallet'],
   tarjeta: ['Tarjeta', '#ea580c', 'card'],
+  bolsillo: ['Bolsillo', '#0d9488', 'wallet'],
 };
 const accountById = (id) => S?.accounts?.find((a) => a.id === id) || null;
 const accountIcon = (type, size = 'sm') => {
@@ -197,8 +199,10 @@ function applyTheme(theme) {
   try { localStorage.setItem('tema', theme); } catch { /* sin almacenamiento */ }
 }
 
+// Parte visible de cada menú desplegable: muestra la opción elegida y permite recortarla con puntos suspensivos
+const SEL = '<button><selectedcontent></selectedcontent></button>';
 const opts = (list, sel) => list.map((o) => { const [v, l] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(l)}</option>`; }).join('');
-const catOpts = (type, sel) => opts(S.categories[type === 'income' ? 'income' : 'expense'], sel);
+const catOpts = (type, sel) => S.categories[type === 'income' ? 'income' : 'expense'].map((c) => `<option value="${esc(c)}"${c === sel ? ' selected' : ''}><span class="opt-dot" style="--cat:${(CATS[c] || CATS.Otros)[0]}"></span>${esc(c)}</option>`).join('');
 const formData = (form) => Object.fromEntries(new FormData(form).entries());
 
 // ---------- Componentes ----------
@@ -234,8 +238,8 @@ function viewTxDetail(t) {
   const sign = isIncome ? '+' : '−';
   const amountText = ui.hideDetailAmount ? `${sign}$ •••••` : `${sign}${safeMoney(t.amount, t.currency)}`;
   const foreign = !ui.hideDetailAmount && t.currency !== base() ? `<div class="tx-ticket-sub num">${money(t.amountBase)}</div>` : '';
-  const isAi = t.source === 'chat' || t.source === 'voz';
-  const originLabel = t.source === 'chat' ? 'IA' : (SOURCES[t.source] || 'Manual');
+  const isAi = t.source === 'chat';
+  const originLabel = isAi ? 'IA' : t.source === 'voz' ? 'Voz' : (SOURCES[t.source] || 'Manual');
   return `<div class="detail-wrap">
     <header class="detail-head">
       <div class="detail-head-l">
@@ -364,7 +368,7 @@ function categoryBars(expenses) {
 
 /** Monedas del selector; conserva la del movimiento aunque no esté en la lista corta. */
 const currencyOpts = (sel) => opts([...new Set([...S.currencies, sel].filter(Boolean))], sel);
-const accountOpts = (sel) => (S?.accounts || []).map((a) => `<option value="${esc(a.id)}"${a.id === sel ? ' selected' : ''}>${esc(a.name)} (${safeMoney(a.balance, a.currency)})</option>`).join('');
+const accountOpts = (sel) => (S?.accounts || []).map((a) => `<option value="${esc(a.id)}"${a.id === sel ? ' selected' : ''}>${esc(a.name)}<span class="opt-sep"> · </span><span class="opt-sub">${safeMoney(a.balance, a.currency)}</span></option>`).join('');
 
 function previewSummary(it) {
   const amount = Number(it.amount);
@@ -372,9 +376,10 @@ function previewSummary(it) {
   if (it.type === 'transfer') {
     const fromAcc = accountById(it.fromAccountId);
     const toAcc = accountById(it.toAccountId);
+    const toLabel = it.toAccountId === '__new__' && it.toAccountName ? `${it.toAccountName} (nuevo bolsillo)` : (toAcc?.name || 'Destino');
     return `<span class="cat" style="--cat:#2563eb" aria-hidden="true">${ico('repeat')}</span>
-      <span class="grow"><div class="item-title">${esc(it.description || 'Transferencia')}</div><div class="item-meta">${esc(fromAcc?.name || 'Origen')} → ${esc(toAcc?.name || 'Destino')} · ${esc(when)}</div></span>
-      <span class="item-amount num">${Number.isFinite(amount) ? safeMoney(amount, it.currency || fromAcc?.currency || base()) : ''}</span>
+      <span class="grow"><div class="item-title">${esc(it.description || 'Transferencia')}</div><div class="item-meta">${esc(fromAcc?.name || 'Origen')} → ${esc(toLabel)} · ${esc(when)}</div></span>
+      <span class="item-amount num">${Number.isFinite(amount) && amount > 0 ? safeMoney(amount, it.currency || fromAcc?.currency || base()) : ''}</span>
       ${svg(UI.chev, 'i chev')}`;
   }
   const acc = accountById(it.accountId || S.settings.defaultAccountId);
@@ -396,6 +401,8 @@ function previewHtml(open = new Set()) {
       const acc = accountById(accId);
       const fromAcc = accountById(it.fromAccountId || S.settings.defaultAccountId);
       const toAcc = accountById(it.toAccountId);
+      const newOpt = it.toAccountName ? `<option value="__new__"${it.toAccountId === '__new__' ? ' selected' : ''}>+ Crear bolsillo «${esc(it.toAccountName)}»</option>` : '';
+      const toLabel = it.toAccountId === '__new__' && it.toAccountName ? it.toAccountName : toAcc?.name;
       return `<details class="preview-item" data-i="${i}" ${open.has(i) ? 'open' : ''}>
       <summary>${previewSummary(it)}</summary>
       <div class="preview-body">
@@ -403,33 +410,33 @@ function previewHtml(open = new Set()) {
           <div class="seg" role="group" aria-label="Tipo">
             <button type="button" data-action="pv-type" data-i="${i}" data-type="expense" aria-pressed="${it.type === 'expense' || (!isTransfer && it.type !== 'income')}">Gasto</button>
             <button type="button" data-action="pv-type" data-i="${i}" data-type="income" aria-pressed="${it.type === 'income'}">Ingreso</button>
-            <button type="button" data-action="pv-type" data-i="${i}" data-type="transfer" aria-pressed="${isTransfer}" ${S.accounts.length < 2 ? 'disabled' : ''}>Transferencia</button>
+            <button type="button" data-action="pv-type" data-i="${i}" data-type="transfer" aria-pressed="${isTransfer}" ${S.accounts.length < 2 && !it.toAccountName ? 'disabled' : ''}>Transferencia</button>
           </div>
           <button type="button" class="btn icon danger" data-action="pv-remove" data-i="${i}" aria-label="Quitar este movimiento">${ico('trash')}</button>
         </div>
         <div class="fields">
           <label style="grid-column:span 2">Descripción<input data-f="description" value="${esc(it.description)}"></label>
           <label>Monto<input data-f="amount" type="number" step="any" min="0" inputmode="decimal" value="${esc(it.amount)}"></label>
-          <label>Moneda<select data-f="currency">${currencyOpts(it.currency)}</select></label>
+          <label>Moneda<select data-f="currency">${SEL}${currencyOpts(it.currency)}</select></label>
           ${isTransfer ? `
-            <label>Desde<select data-f="fromAccountId">${accountOpts(it.fromAccountId || S.settings.defaultAccountId)}</select></label>
-            <label>Hacia<select data-f="toAccountId">${accountOpts(it.toAccountId || S.accounts.find((a) => a.id !== (it.fromAccountId || S.settings.defaultAccountId))?.id || '')}</select></label>
+            <label>Desde<select data-f="fromAccountId">${SEL}${accountOpts(it.fromAccountId || S.settings.defaultAccountId)}</select></label>
+            <label>Hacia<select data-f="toAccountId">${SEL}${newOpt}${accountOpts(it.toAccountId || S.accounts.find((a) => a.id !== (it.fromAccountId || S.settings.defaultAccountId))?.id || '')}</select></label>
             <label style="grid-column:span 2">Fecha<input data-f="date" type="date" value="${esc(it.date)}"></label>
           ` : `
-            <label>Categoría<select data-f="category">${catOpts(it.type, it.category)}</select></label>
+            <label>Categoría<select data-f="category">${SEL}${catOpts(it.type, it.category)}</select></label>
             <label>Fecha<input data-f="date" type="date" value="${esc(it.date)}"></label>
-            <label style="grid-column:span 2">Cuenta<select data-f="accountId">${accountOpts(accId)}</select></label>
+            <label style="grid-column:span 2">Cuenta<select data-f="accountId">${SEL}${accountOpts(accId)}</select></label>
             <label style="grid-column:span 2">Etiquetas<input data-f="tags" value="${esc((it.tags || []).join(' '))}" placeholder="viaje trabajo"></label>
           `}
         </div>
         ${isTransfer
-          ? (fromAcc && toAcc ? `<p class="muted small" style="margin-top:8px">Moverá saldo de <strong>${esc(fromAcc.name)}</strong> a <strong>${esc(toAcc.name)}</strong> sin contarse como gasto ni ingreso.</p>` : '')
+          ? (fromAcc && toLabel ? `<p class="muted small" style="margin-top:8px">Moverá saldo de <strong>${esc(fromAcc.name)}</strong> a <strong>${esc(toLabel)}</strong> sin contarse como gasto ni ingreso.</p>` : '')
           : (acc ? `<p class="muted small" style="margin-top:8px">Se ${it.type === 'income' ? 'sumará a' : 'descontará de'} <strong>${esc(acc.name)}</strong> al guardar.</p>` : '')}
       </div>
     </details>`;
     }).join('')}
     <p class="muted small">Toca un movimiento para corregirlo antes de guardar.</p>
-    <div class="row nowrap"><button class="btn primary grow" data-action="pv-save">Guardar ${n}</button><button class="btn" data-action="pv-cancel">Descartar</button></div>
+    <div class="preview-foot"><button class="btn primary grow" data-action="pv-save">Guardar ${n} movimiento${n === 1 ? '' : 's'}</button><button class="btn" data-action="pv-cancel">Descartar</button></div>
   </div>`;
 }
 
@@ -443,13 +450,23 @@ function renderPreview(keepOpen = true) {
 function openCapture() {
   const d = $('#dialog');
   d.innerHTML = `<div class="sheet-head"><h2 id="dialog-title">Registrar</h2><button type="button" class="btn icon" data-action="close" aria-label="Cerrar">${ico('close')}</button></div>
-    <textarea id="capture" rows="2" placeholder="Ej.: ayer 25 mil en almuerzo, o pasé 50 mil de Bancolombia a Nequi" aria-label="Describe tus gastos, ingresos o transferencias"></textarea>
-    <div class="capture-actions">
-      <button type="button" class="btn primary" data-action="analyze" id="analyze">Analizar</button>
-      <button type="button" class="btn mic" data-action="mic" id="mic">${ico('mic')} Dictar</button>
-      <button type="button" class="btn ghost" data-action="new">Formulario manual</button>
+    <div class="seg capture-tabs" role="tablist" aria-label="Modo de registro">
+      <button type="button" aria-pressed="true">Texto / Voz</button>
+      <button type="button" data-action="new">Manual</button>
+      <button type="button" data-action="transfer-new">Transferencia</button>
     </div>
-    <p class="muted small" style="margin-top:10px">Puedes escribir o decir varios movimientos en una sola frase.</p>
+    <div class="capture-box">
+      <textarea id="capture" rows="3" placeholder="Ej.: almuerzo 25 mil en Nequi, o pasé 50 mil a bolsillo..." aria-label="Describe tus gastos, ingresos o transferencias"></textarea>
+      <div class="capture-box-foot">
+        <button type="button" class="btn icon mic-circle" data-action="mic" id="mic" aria-label="Dictar por voz">${ico('mic')}</button>
+        <button type="button" class="btn primary small" data-action="analyze" id="analyze">Analizar</button>
+      </div>
+    </div>
+    <div class="capture-hints">
+      <button type="button" class="capture-hint" data-action="capture-hint" data-text="Almuerzo 20 mil">+ Almuerzo 20 mil</button>
+      <button type="button" class="capture-hint" data-action="capture-hint" data-text="Uber 15 mil">+ Uber 15 mil</button>
+      <button type="button" class="capture-hint" data-action="capture-hint" data-text="Pasé 50 mil a bolsillo de ahorros en Bancolombia">+ Pasé a bolsillo</button>
+    </div>
     <div id="preview">${previewHtml()}</div>`;
   $('#capture').value = ui.captureText;
   showDialog();
@@ -496,6 +513,7 @@ function viewInicio() {
   const out = sum(exp);
   const prevOut = sum(S.transactions.filter((t) => t.type === 'expense' && t.date.startsWith(shiftMonth(currentMonth, -1))));
   const delta = prevOut ? Math.round(((out - prevOut) / prevOut) * 100) : null;
+  const accountsTotal = sum(S.accounts || [], (a) => a.balanceBase ?? a.balance ?? 0);
   const recent = [...S.transactions].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)).slice(0, 6);
   const month = new Date().toLocaleDateString('es', { month: 'long' });
 
@@ -506,9 +524,9 @@ function viewInicio() {
     '<button class="btn ghost small" data-action="go" data-view="movimientos">Ver todos</button>'));
 
   const hero = w.has('resumen') ? `<section class="hero">
-      <div class="label">Balance de ${esc(month)}</div>
-      <div class="value num ${inc - out < 0 ? 'neg' : ''}">${money(inc - out)}</div>
-      <div class="flows"><span class="in num"><small>Ingresos</small>+${money(inc)}</span><span class="out num"><small>Gastos</small>−${money(out)}</span></div>
+      <div class="label">Disponible en tus cuentas</div>
+      <div class="value num ${accountsTotal < 0 ? 'neg' : ''}">${money(accountsTotal)}</div>
+      <div class="flows"><span class="in num"><small>Ingresos del mes</small>+${money(inc)}</span><span class="out num"><small>Gastos del mes</small>−${money(out)}</span></div>
       ${delta === null ? '' : `<div class="delta">${delta === 0 ? 'Gastas lo mismo que el mes anterior' : `Gastas ${Math.abs(delta)}% ${delta > 0 ? 'más' : 'menos'} que el mes anterior`}</div>`}
     </section>` : '';
 
@@ -558,6 +576,65 @@ function filteredTx() {
     .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
 }
 
+/** Detalle de una transferencia, con el mismo formato de tiquete que un movimiento. */
+function viewTransferDetail(tr) {
+  const fromAcc = accountById(tr.fromAccountId);
+  const toAcc = accountById(tr.toAccountId);
+  const hidden = ui.hideDetailAmount;
+  const amountText = hidden ? '$ •••••' : safeMoney(tr.amount, tr.fromCurrency);
+  const converted = tr.toCurrency && tr.toCurrency !== tr.fromCurrency;
+  const account = (acc) => acc
+    ? `${accountIcon(acc.type)}${esc(acc.name)}`
+    : '<span class="muted">Cuenta eliminada</span>';
+  const auto = `Transferencia de ${fromAcc?.name || ''} a ${toAcc?.name || ''}`;
+  const note = tr.description && tr.description !== auto && tr.description !== 'Transferencia' ? tr.description : '';
+  return `<div class="detail-wrap">
+    <header class="detail-head">
+      <div class="detail-head-l">
+        <button type="button" class="btn circle-btn" data-action="detail-back" aria-label="Volver">${ico('back')}</button>
+        <h1>Detalle</h1>
+      </div>
+      <div class="detail-head-r">
+        <button type="button" class="btn circle-btn" data-action="detail-hide" aria-label="${hidden ? 'Mostrar monto' : 'Ocultar monto'}" aria-pressed="${hidden}">${ico(hidden ? 'eyeOff' : 'eye')}</button>
+        <button type="button" class="btn circle-btn danger" data-action="tr-del" data-id="${esc(tr.id)}" aria-label="Eliminar transferencia">${ico('trash')}</button>
+      </div>
+    </header>
+    <article class="tx-ticket">
+      <div class="tx-ticket-top">
+        <span class="tx-ticket-cat" style="--cat:#2563eb" aria-hidden="true">${ico('repeat')}</span>
+        <div class="tx-ticket-titles">
+          <div class="tx-ticket-title">${esc(note || 'Transferencia')}</div>
+          <div class="tx-ticket-kind transfer">TRANSFERENCIA</div>
+        </div>
+        <div class="tx-ticket-amount-col">
+          <div class="tx-ticket-amount num">${esc(amountText)}</div>
+        </div>
+      </div>
+      <div class="tx-ticket-sep" aria-hidden="true"></div>
+      <div class="tx-ticket-meta">
+        <div class="tx-ticket-row"><span class="tx-ticket-k">Desde</span><span class="tx-ticket-v">${account(fromAcc)}</span></div>
+        <div class="tx-ticket-row"><span class="tx-ticket-k">Hacia</span><span class="tx-ticket-v">${account(toAcc)}</span></div>
+        ${converted ? `<div class="tx-ticket-row"><span class="tx-ticket-k">Llega</span><span class="tx-ticket-v num">${hidden ? '•••••' : safeMoney(tr.toAmount, tr.toCurrency)}</span></div>` : ''}
+        <div class="tx-ticket-row"><span class="tx-ticket-k">Fecha</span><span class="tx-ticket-v">${esc(fullDateLabel(tr.date))}</span></div>
+      </div>
+      <div class="tx-ticket-sep" aria-hidden="true"></div>
+      <div class="tx-ticket-note">
+        ${ico('note')}
+        <span>Mueve saldo entre tus cuentas. No cuenta como gasto ni como ingreso.</span>
+      </div>
+    </article>
+  </div>`;
+}
+
+function transferRow(tr) {
+  const toAcc = accountById(tr.toAccountId);
+  return `<button class="tx" data-action="tr-detail" data-id="${esc(tr.id)}">
+    <span class="cat" style="--cat:#2563eb" aria-hidden="true">${ico('repeat')}</span>
+    <span class="grow"><div class="title">${esc(tr.description || 'Transferencia')}</div><div class="meta"><span class="chip">→ ${esc(toAcc?.name || 'Destino')}</span></div></span>
+    <span style="text-align:right"><div class="amount num">${safeMoney(tr.amount, tr.fromCurrency)}</div></span>
+  </button>`;
+}
+
 function groupedTxHtml(list, { wrapGroup = true } = {}) {
   let html = '';
   let day = '';
@@ -565,23 +642,36 @@ function groupedTxHtml(list, { wrapGroup = true } = {}) {
     if (t.date !== day) {
       if (day) html += '</div>';
       day = t.date;
-      const net = sum(list.filter((x) => x.date === day), (x) => (x.type === 'income' ? x.amountBase : -x.amountBase));
+      const net = sum(list.filter((x) => x.date === day && x._kind !== 'transfer'), (x) => (x.type === 'income' ? x.amountBase : -x.amountBase));
       html += `<div class="day"><span>${day === today() ? 'Hoy' : dayLabel(day)}</span><span class="num ${net > 0 ? 'pos' : ''}">${net > 0 ? '+' : ''}${money(net)}</span></div><div class="${wrapGroup ? 'group' : 'day-list'}">`;
     }
-    html += txRow(t);
+    html += t._kind === 'transfer' ? transferRow(t) : txRow(t);
   }
   if (day) html += '</div>';
   return html;
 }
 
+function filteredTransfers() {
+  const f = ui.filters;
+  if (f.type || f.category || f.tag) return [];
+  const q = f.q.trim().toLowerCase();
+  return (S.transfers || [])
+    .filter((tr) => (!f.month || tr.date.startsWith(f.month))
+      && (!f.accountId || tr.fromAccountId === f.accountId || tr.toAccountId === f.accountId)
+      && (!q || [tr.description, accountById(tr.fromAccountId)?.name || '', accountById(tr.toAccountId)?.name || '', String(tr.amount)].join(' ').toLowerCase().includes(q)))
+    .map((tr) => ({ ...tr, _kind: 'transfer' }));
+}
+
 function txListHtml() {
   const list = filteredTx();
-  if (!list.length) return '<p class="empty">No hay movimientos con esos filtros.</p>';
+  const transfers = filteredTransfers();
+  const combined = [...list, ...transfers].sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || '').localeCompare(a.createdAt || ''));
+  if (!combined.length) return '<p class="empty">No hay movimientos con esos filtros.</p>';
   const inc = sum(list.filter((t) => t.type === 'income'));
   const exp = sum(list.filter((t) => t.type === 'expense'));
-  let html = `<p class="small muted tx-summary">${list.length} movimiento(s) · Ingresos ${money(inc)} · Gastos ${money(exp)}</p>`;
-  html += groupedTxHtml(list.slice(0, 400));
-  if (list.length > 400) html += '<p class="empty small">Se muestran los primeros 400. Usa los filtros para acotar.</p>';
+  let html = `<p class="small muted tx-summary">${list.length} movimiento(s)${transfers.length ? ` · ${transfers.length} transferencia(s)` : ''} · Ingresos ${money(inc)} · Gastos ${money(exp)}</p>`;
+  html += groupedTxHtml(combined.slice(0, 400));
+  if (combined.length > 400) html += '<p class="empty small">Se muestran los primeros 400. Usa los filtros para acotar.</p>';
   return html;
 }
 
@@ -594,9 +684,9 @@ function viewMovimientos() {
   return `${head('Movimientos', { extra: `<button class="btn primary" data-action="new">${ico('plus')} Nuevo</button>` })}
   <div class="toolbar">
     <input type="search" id="q" placeholder="Buscar por descripción, #etiqueta o monto" value="${esc(f.q)}" aria-label="Buscar">
-    <select data-filter="category" aria-label="Categoría">${opts([['', 'Todas las categorías'], ...cats], f.category)}</select>
-    <select data-filter="accountId" aria-label="Cuenta">${opts([['', 'Todas las cuentas'], ...(S.accounts || []).map((a) => [a.id, a.name])], f.accountId)}</select>
-    <select data-filter="month" aria-label="Mes">${opts([['', 'Todos los meses'], ...months.map((m) => [m, monthLabel(m)])], f.month)}</select>
+    <select data-filter="category" aria-label="Categoría">${SEL}${opts([['', 'Todas las categorías'], ...cats], f.category)}</select>
+    <select data-filter="accountId" aria-label="Cuenta">${SEL}${opts([['', 'Todas las cuentas'], ...(S.accounts || []).map((a) => [a.id, a.name])], f.accountId)}</select>
+    <select data-filter="month" aria-label="Mes">${SEL}${opts([['', 'Todos los meses'], ...months.map((m) => [m, monthLabel(m)])], f.month)}</select>
   </div>
   <div class="chips">${typeChip('', 'Todo')}${typeChip('expense', 'Gastos')}${typeChip('income', 'Ingresos')}${tags.map((g) => `<button class="chip" data-action="tag" data-tag="${esc(g)}" aria-pressed="${f.tag === g}">#${esc(g)}</button>`).join('')}</div>
   <div id="tx-list">${txListHtml()}</div>`;
@@ -651,13 +741,13 @@ function viewPlan() {
 function openRecurringDialog() {
   openFormDialog('Nueva transacción recurrente', 'recurring', `
       <div class="fields dialog-fields">
-        <label>Tipo<select name="type" data-retype>${opts([['expense', 'Gasto'], ['income', 'Ingreso']], 'expense')}</select></label>
+        <label>Tipo<select name="type" data-retype>${SEL}${opts([['expense', 'Gasto'], ['income', 'Ingreso']], 'expense')}</select></label>
         <label class="full-field">Descripción<input name="description" required placeholder="Arriendo, Netflix, salario…"></label>
         <label>Monto<input name="amount" type="number" min="0" step="any" inputmode="decimal" required></label>
-        <label>Moneda<select name="currency">${opts(S.currencies, base())}</select></label>
-        <label>Cuenta<select name="accountId">${accountOpts(S.settings.defaultAccountId)}</select></label>
-        <label>Categoría<select name="category"><option value="">Automática</option>${catOpts('expense')}</select></label>
-        <label>Frecuencia<select name="frequency">${opts(Object.entries(FREQ), 'monthly')}</select></label>
+        <label>Moneda<select name="currency">${SEL}${opts(S.currencies, base())}</select></label>
+        <label>Cuenta<select name="accountId">${SEL}${accountOpts(S.settings.defaultAccountId)}</select></label>
+        <label>Categoría<select name="category">${SEL}<option value="">Automática</option>${catOpts('expense')}</select></label>
+        <label>Frecuencia<select name="frequency">${SEL}${opts(Object.entries(FREQ), 'monthly')}</select></label>
         <label>Próxima fecha<input name="nextDate" type="date" value="${today()}" required></label>
       </div>
       <p class="muted small form-note">Si eliges hoy o una fecha anterior, se registrarán los movimientos pendientes al guardar.</p>`, 'Agregar recurrente');
@@ -727,7 +817,7 @@ function openListExpenseDialog() {
     <div class="fields dialog-fields">
       <label class="full-field">Descripción<input name="description" required placeholder="Cena, hospedaje…"></label>
       <label>Monto (${esc(list.baseCurrency || base())})<input name="amount" type="number" min="0" step="any" inputmode="decimal" required></label>
-      <label>Pagó<select name="paidBy">${opts(list.members)}</select></label>
+      <label>Pagó<select name="paidBy">${SEL}${opts(list.members)}</select></label>
       <label>Fecha<input name="date" type="date" value="${today()}"></label>
     </div>
     <fieldset class="participant-fields"><legend class="small muted">Se divide entre</legend>
@@ -835,10 +925,10 @@ function viewAjustes() {
     </section>
     <section class="card half">
       <h2>Moneda</h2>
-      <label>Moneda principal<select data-setting="baseCurrency">${opts(S.currencies, s.baseCurrency)}</select></label>
+      <label>Moneda principal<select data-setting="baseCurrency">${SEL}${opts(S.currencies, s.baseCurrency)}</select></label>
       <p class="small muted" style="margin-top:6px">Los movimientos en otra moneda se convierten solos. Tasas: ${S.rates?.live ? 'actualizadas el ' + new Date(S.rates.fetchedAt).toLocaleDateString('es') : 'de referencia aproximadas (sin conexión al servicio de tasas)'}.</p>
       <h2 style="margin:18px 0 8px">Conversor</h2>
-      <form class="row nowrap" data-form="convert"><input name="amount" type="number" step="any" min="0" value="100" aria-label="Monto"><select name="from" aria-label="Moneda de origen">${opts(S.currencies, s.baseCurrency === 'USD' ? 'EUR' : 'USD')}</select><button class="btn">Convertir</button></form>
+      <form class="row nowrap" data-form="convert"><input name="amount" type="number" step="any" min="0" value="100" aria-label="Monto"><select name="from" aria-label="Moneda de origen">${SEL}${opts(S.currencies, s.baseCurrency === 'USD' ? 'EUR' : 'USD')}</select><button class="btn">Convertir</button></form>
       <p id="convert-out" class="num" style="margin-top:8px"></p>
     </section>
     <section class="card half">
@@ -854,14 +944,14 @@ function viewAjustes() {
           </button>`;
         }).join('')}
       </div>
-      <label style="margin-top:12px">Cuenta predeterminada<select data-setting="defaultAccountId">${opts((S.accounts || []).map((a) => [a.id, a.name]), s.defaultAccountId)}</select></label>
+      <label style="margin-top:12px">Cuenta predeterminada<select data-setting="defaultAccountId">${SEL}${opts((S.accounts || []).map((a) => [a.id, a.name]), s.defaultAccountId)}</select></label>
     </section>
     <section class="card half">
       <h2>Categorías</h2>
       <form class="stack" data-form="category">
         <div class="row nowrap">
           <input name="name" placeholder="Nombre de la categoría" maxlength="40" required aria-label="Nombre de la categoría">
-          <select name="type" aria-label="Tipo">${opts([['expense', 'Gasto'], ['income', 'Ingreso']], 'expense')}</select>
+          <select name="type" aria-label="Tipo">${SEL}${opts([['expense', 'Gasto'], ['income', 'Ingreso']], 'expense')}</select>
           <button class="btn primary">Agregar</button>
         </div>
       </form>
@@ -931,14 +1021,16 @@ function render() {
   }
   const detailTx = ui.txDetailId ? S.transactions.find((t) => t.id === ui.txDetailId) : null;
   if (ui.txDetailId && !detailTx) ui.txDetailId = null;
-  const isSubview = !!(detailTx || ui.view === 'asistente');
+  const detailTr = !detailTx && ui.trDetailId ? (S.transfers || []).find((t) => t.id === ui.trDetailId) : null;
+  if (ui.trDetailId && !detailTr) ui.trDetailId = null;
+  const isSubview = !!(detailTx || detailTr || ui.view === 'asistente');
   document.body.classList.toggle('subview', isSubview);
   if (fab) {
     if (!fab.innerHTML) fab.innerHTML = ico('plus');
     fab.hidden = isSubview;
   }
   $('#nav').innerHTML = navHtml();
-  $('#main').innerHTML = detailTx ? viewTxDetail(detailTx) : VIEWS[ui.view]();
+  $('#main').innerHTML = detailTx ? viewTxDetail(detailTx) : detailTr ? viewTransferDetail(detailTr) : VIEWS[ui.view]();
   const chat = $('#chat');
   if (chat) chat.scrollTop = chat.scrollHeight;
 }
@@ -971,13 +1063,13 @@ function openTxDialog(t) {
   d.innerHTML = `<form data-form="tx" data-id="${t.id || ''}">
     <h2 id="dialog-title">${isNew ? 'Nuevo movimiento' : 'Editar movimiento'}</h2>
     <div class="fields dialog-fields">
-      <label>Tipo<select name="type" data-retype>${opts([['expense', 'Gasto'], ['income', 'Ingreso']], t.type)}</select></label>
+      <label>Tipo<select name="type" data-retype>${SEL}${opts([['expense', 'Gasto'], ['income', 'Ingreso']], t.type)}</select></label>
       <label>Fecha<input name="date" type="date" value="${esc(t.date)}" required></label>
       <label style="grid-column:1/-1">Descripción<input name="description" value="${esc(t.description)}" required></label>
       <label>Monto<input name="amount" type="number" min="0" step="any" inputmode="decimal" value="${t.amount}" required></label>
-      <label>Moneda<select name="currency">${currencyOpts(t.currency)}</select></label>
-      <label>Cuenta<select name="accountId">${accountOpts(t.accountId || S.settings.defaultAccountId)}</select></label>
-      <label>Categoría<select name="category">${isNew ? '<option value="">Automática</option>' : ''}${catOpts(t.type, isNew ? '' : t.category)}</select></label>
+      <label>Moneda<select name="currency">${SEL}${currencyOpts(t.currency)}</select></label>
+      <label>Cuenta<select name="accountId">${SEL}<option value="">Sin cuenta</option>${accountOpts(accountById(t.accountId) ? t.accountId : '')}</select></label>
+      <label>Categoría<select name="category">${SEL}${isNew ? '<option value="">Automática</option>' : ''}${catOpts(t.type, isNew ? '' : t.category)}</select></label>
       <label style="grid-column:1/-1">Etiquetas<input name="tags" value="${esc(t.tags.join(' '))}" placeholder="viaje trabajo"></label>
     </div>
     ${!isNew && t.currency !== base() ? `<p class="small muted" style="margin-top:10px">Equivale a ${money(t.amountBase)} con la tasa actual.</p>` : ''}
@@ -999,8 +1091,8 @@ function openAccountDialog(acc) {
     <h2 id="dialog-title">${isNew ? 'Nueva cuenta' : 'Editar cuenta'}</h2>
     <div class="fields dialog-fields">
       <label class="full-field">Nombre<input name="name" value="${esc(acc.name)}" placeholder="Bancolombia, Nequi, Efectivo…" required maxlength="40"></label>
-      <label>Tipo<select name="type">${opts(Object.entries(ACCOUNT_TYPES).map(([k, [l]]) => [k, l]), acc.type)}</select></label>
-      <label>Moneda<select name="currency" ${isNew ? '' : 'disabled'}>${opts(S.currencies, acc.currency)}</select></label>
+      <label>Tipo<select name="type">${SEL}${opts(Object.entries(ACCOUNT_TYPES).map(([k, [l]]) => [k, l]), acc.type)}</select></label>
+      <label>Moneda<select name="currency" ${isNew ? '' : 'disabled'}>${SEL}${opts(S.currencies, acc.currency)}</select></label>
       <label class="full-field">Saldo actual (${esc(acc.currency)})<input name="balance" type="number" step="any" inputmode="decimal" value="${acc.balance}" required></label>
     </div>
     <label class="check" style="margin-top:12px"><input type="checkbox" name="isDefault" ${isDef ? 'checked' : ''}> Usar como cuenta predeterminada</label>
@@ -1044,7 +1136,8 @@ function setMic() {
   const b = $('#mic');
   if (!b) return;
   b.classList.toggle('rec', ui.listening);
-  b.innerHTML = ico('mic') + (ui.listening ? ' Escuchando…' : ' Dictar');
+  b.setAttribute('aria-label', ui.listening ? 'Detener dictado' : 'Dictar por voz');
+  b.innerHTML = ico('mic');
 }
 
 let captureSource = 'manual';
@@ -1140,6 +1233,7 @@ const actions = {
     if (ui.view !== el.dataset.view) ui.prevView = ui.view;
     ui.view = el.dataset.view;
     ui.txDetailId = null;
+    ui.trDetailId = null;
     if (el.dataset.tab) ui.planTab = el.dataset.tab;
     if (ui.view !== 'listas') ui.list = null;
     if ($('#dialog').open) $('#dialog').close();
@@ -1155,14 +1249,29 @@ const actions = {
   },
   analyze: () => analyze('manual'),
   capture: openCapture,
-  'capture-mic'() { openCapture(); toggleMic(); },
+  'capture-hint'(el) {
+    const box = $('#capture');
+    if (!box) return;
+    ui.captureText = box.value = el.dataset.text || '';
+    box.focus();
+  },
   more: openMore,
   'plan-tab'(el) { ui.planTab = el.dataset.tab; render(); },
   'f-type'(el) { ui.filters.type = el.dataset.type; render(); },
   mic: toggleMic,
   new: () => openTxDialog(),
-  detail(el) { ui.txDetailId = el.dataset.id; render(); scrollTo(0, 0); },
-  'detail-back'() { ui.txDetailId = null; render(); },
+  'transfer-new'() {
+    const fromId = S.settings.defaultAccountId;
+    const toId = S.accounts.find((a) => a.id !== fromId)?.id || '';
+    ui.preview = [{ type: 'transfer', amount: '', currency: accountById(fromId)?.currency || base(), fromAccountId: fromId, toAccountId: toId, description: 'Transferencia', date: today(), tags: [] }];
+    ui.engine = 'local';
+    renderPreview(false);
+    const first = $('#preview .preview-item');
+    if (first) first.open = true;
+  },
+  detail(el) { ui.trDetailId = null; ui.txDetailId = el.dataset.id; render(); scrollTo(0, 0); },
+  'tr-detail'(el) { ui.txDetailId = null; ui.trDetailId = el.dataset.id; render(); scrollTo(0, 0); },
+  'detail-back'() { ui.txDetailId = null; ui.trDetailId = null; render(); },
   'detail-hide'() { ui.hideDetailAmount = !ui.hideDetailAmount; render(); },
   edit(el) { openTxDialog(S.transactions.find((t) => t.id === el.dataset.id)); },
   close() { $('#dialog').close(); },
@@ -1170,6 +1279,12 @@ const actions = {
     await api('/api/transactions/' + el.closest('form').dataset.id, { method: 'DELETE' });
     ui.txDetailId = null;
     $('#dialog').close(); toast('Movimiento eliminado'); await reload();
+  },
+  async 'tr-del'(el) {
+    if (!confirm('¿Eliminar esta transferencia? El saldo vuelve a la cuenta de origen.')) return;
+    await api('/api/transfers/' + el.dataset.id, { method: 'DELETE' });
+    ui.trDetailId = null;
+    toast('Transferencia eliminada'); await reload();
   },
   'pv-type'(el) {
     syncPreview();
@@ -1188,24 +1303,12 @@ const actions = {
   'pv-cancel'() { ui.preview = null; renderPreview(false); },
   async 'pv-save'() {
     syncPreview();
-    const transfers = ui.preview.filter((it) => it.type === 'transfer');
-    const txs = ui.preview.filter((it) => it.type !== 'transfer');
-    let totalSaved = 0;
-    if (txs.length) {
-      const { saved } = await api('/api/transactions', { method: 'POST', body: { items: txs, source: captureSource } });
-      totalSaved += saved.length;
-    }
-    for (const tr of transfers) {
-      await api('/api/transfers', {
-        method: 'POST',
-        body: { fromAccountId: tr.fromAccountId, toAccountId: tr.toAccountId, amount: tr.amount, currency: tr.currency, description: tr.description, date: tr.date },
-      });
-      totalSaved++;
-    }
+    // Un solo envío: si una transferencia falla no queda nada guardado a medias
+    const { saved } = await api('/api/transactions', { method: 'POST', body: { items: ui.preview, source: captureSource } });
     ui.preview = null;
     ui.captureText = '';
     $('#dialog').close();
-    toast(`${totalSaved} movimiento(s) guardado(s)`);
+    toast(`${saved.length} movimiento(s) guardado(s)`);
     await reload();
   },
   'filter-cat'(el) { if (!S.categories.expense.includes(el.dataset.cat)) return; ui.filters = { q: '', type: 'expense', category: el.dataset.cat, month: today().slice(0, 7), tag: '' }; ui.view = 'movimientos'; render(); },
@@ -1236,7 +1339,7 @@ const actions = {
   },
   async 'cat-del'(el) {
     const { type, name } = el.dataset;
-    if (!confirm(`¿Eliminar la categoría «${name}»?`)) return;
+    if (!confirm(`¿Eliminar la categoría «${name}»? Sus movimientos pasarán a «${type === 'income' ? 'Otros ingresos' : 'Otros'}» y se quitará su presupuesto.`)) return;
     await api('/api/categories', { method: 'DELETE', body: { type, name } });
     toast('Categoría eliminada');
     await reload();
@@ -1338,7 +1441,7 @@ document.addEventListener('change', (e) => {
     // Al cambiar gasto/ingreso se actualizan las categorías disponibles
     const sel = t.form.elements.category;
     const auto = sel.querySelector('option[value=""]') ? '<option value="">Automática</option>' : '';
-    sel.innerHTML = auto + catOpts(t.value);
+    sel.innerHTML = SEL + auto + catOpts(t.value);
   } else if (t.dataset.widget) {
     const widgets = [...document.querySelectorAll('[data-widget]:checked')].map((c) => c.dataset.widget);
     run(async () => { S.settings = await api('/api/settings', { method: 'PUT', body: { widgets } }); });
