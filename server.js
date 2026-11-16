@@ -88,7 +88,7 @@ if (firebase) {
 
 const uid = () => crypto.randomBytes(8).toString('hex');
 const DEFAULT_WIDGETS = ['resumen', 'cuentas', 'categorias', 'tendencia', 'presupuestos', 'recientes', 'recurrentes'];
-const ACCOUNT_TYPES = ['efectivo', 'banco', 'billetera', 'tarjeta'];
+const ACCOUNT_TYPES = ['efectivo', 'banco', 'billetera', 'tarjeta', 'bolsillo'];
 const defaultEfectivo = (currency = 'COP') => ({
   id: 'efectivo', name: 'Efectivo', type: 'efectivo', currency, balance: 0, createdAt: new Date().toISOString(),
 });
@@ -209,18 +209,22 @@ const validDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) 
 const cleanTags = (tags) => [...new Set((Array.isArray(tags) ? tags : String(tags || '').split(/[\s,]+/))
   .map((t) => String(t).replace(/^#/, '').trim().toLowerCase()).filter(Boolean))].slice(0, 10);
 
+/**
+ * Cuenta de un movimiento. Un accountId vacío o nulo significa «sin cuenta», y uno que ya no existe
+ * tampoco se reemplaza: la predeterminada solo se usa cuando no se indicó ninguna cuenta.
+ * Con defaultId = null nunca se asigna la predeterminada.
+ */
 function resolveAccount(input, accounts = db.accounts, defaultId = db.settings.defaultAccountId) {
   if (!Array.isArray(accounts) || !accounts.length) return null;
-  if (input?.accountId === null) return null;
-  if (input?.accountId) {
-    const byId = accounts.find((a) => a.id === input.accountId);
-    if (byId) return byId;
+  if (input && Object.hasOwn(input, 'accountId') && input.accountId !== undefined) {
+    return accounts.find((a) => a.id === input.accountId) || null;
   }
   if (input?.account) {
     const target = norm(String(input.account));
     const byName = accounts.find((a) => norm(a.name) === target);
     if (byName) return byName;
   }
+  if (defaultId === null) return null;
   return accounts.find((a) => a.id === defaultId) || accounts[0];
 }
 
@@ -248,7 +252,8 @@ async function buildTx(input, source = 'manual') {
   const description = String(input.description || '').trim().slice(0, 120);
   const cats = allCategories()[type];
   const category = cats.includes(input.category) ? input.category : categorize(description, type);
-  const acc = source === 'csv' && !input.accountId && !input.account ? null : resolveAccount(input);
+  // Las filas de un CSV solo llevan cuenta si el archivo la nombra
+  const acc = source === 'csv' ? resolveAccount(input, db.accounts, null) : resolveAccount(input);
   const amountAccount = acc ? Math.round((await convert(amount, currency, acc.currency)) * 100) / 100 : null;
   return {
     id: uid(),
@@ -267,9 +272,46 @@ async function buildTx(input, source = 'manual') {
   };
 }
 
+/** Mueve saldo entre dos cuentas. Con toAccountId «__new__» crea primero el bolsillo de destino. */
+async function createTransfer(b) {
+  const from = db.accounts.find((a) => a.id === (b.fromAccountId || db.settings.defaultAccountId));
+  let to = db.accounts.find((a) => a.id === b.toAccountId);
+  const newName = b.toAccountId === '__new__' ? String(b.toAccountName || '').trim().slice(0, 40) : '';
+  if (!to && newName && from) {
+    to = db.accounts.find((a) => norm(a.name) === norm(newName));
+    if (!to) {
+      to = { id: uid(), name: newName, type: 'bolsillo', currency: from.currency, balance: 0, createdAt: new Date().toISOString() };
+      db.accounts.push(to);
+    }
+  }
+  if (!from || !to) throw httpError(400, 'Para transferir indica una cuenta de origen y una de destino que existan');
+  if (from.id === to.id) throw httpError(400, 'Elige dos cuentas diferentes');
+  const rawAmount = Number(b.amount);
+  if (!Number.isFinite(rawAmount) || rawAmount <= 0) throw httpError(400, 'El monto debe ser mayor que cero');
+  const srcCurrency = String(b.currency || from.currency).toUpperCase();
+  const tr = {
+    id: uid(),
+    fromAccountId: from.id,
+    toAccountId: to.id,
+    amount: Math.round((await convert(rawAmount, srcCurrency, from.currency)) * 100) / 100,
+    fromCurrency: from.currency,
+    toAmount: Math.round((await convert(rawAmount, srcCurrency, to.currency)) * 100) / 100,
+    toCurrency: to.currency,
+    description: String(b.description || `Transferencia de ${from.name} a ${to.name}`).trim().slice(0, 120),
+    date: validDate(b.date) ? b.date : isoDate(new Date()),
+    createdAt: new Date().toISOString(),
+  };
+  from.balance = Math.round((from.balance - tr.amount) * 100) / 100;
+  to.balance = Math.round((to.balance + tr.toAmount) * 100) / 100;
+  db.transfers.push(tr);
+  return tr;
+}
+
+/** Guarda gastos, ingresos y transferencias de una sola vez: si algo falla, no se guarda nada. */
 async function addTransactions(items, source) {
   const built = [];
   for (const it of items) {
+    if (it?.type === 'transfer') { built.push(await createTransfer(it)); continue; }
     const tx = await buildTx(it, source);
     db.transactions.push(tx);
     applyTxAccount(tx, 1);
@@ -416,6 +458,10 @@ async function decideChatDraft(id, decision) {
 }
 
 function summaryLine(tx) {
+  if (tx.fromAccountId) {
+    const name = (id) => db.accounts.find((a) => a.id === id)?.name || 'cuenta';
+    return `Transferencia ${fmt(tx.amount, tx.fromCurrency)} ${name(tx.fromAccountId)} → ${name(tx.toAccountId)} (${tx.date})`;
+  }
   const sign = tx.type === 'income' ? '+' : '-';
   return `${sign}${fmt(tx.amount, tx.currency)} ${tx.description} (${tx.category}, ${tx.date})`;
 }
@@ -431,12 +477,12 @@ async function ingest(text, source) {
 
 // ---------- CSV ----------
 
-const CSV_COLUMNS = ['fecha', 'tipo', 'descripcion', 'categoria', 'monto', 'moneda', 'monto_base', 'etiquetas', 'origen'];
+const CSV_COLUMNS = ['fecha', 'tipo', 'descripcion', 'categoria', 'monto', 'moneda', 'monto_base', 'etiquetas', 'origen', 'cuenta'];
 const csvCell = (v) => { const s = String(v ?? ''); return /[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
 
 function exportCsv() {
   const rows = [...db.transactions].sort((a, b) => b.date.localeCompare(a.date)).map((t) =>
-    [t.date, t.type === 'income' ? 'ingreso' : 'gasto', t.description, t.category, t.amount, t.currency, t.amountBase, t.tags.join(' '), t.source].map(csvCell).join(','));
+    [t.date, t.type === 'income' ? 'ingreso' : 'gasto', t.description, t.category, t.amount, t.currency, t.amountBase, t.tags.join(' '), t.source, db.accounts.find((a) => a.id === t.accountId)?.name ?? ''].map(csvCell).join(','));
   return '﻿' + [CSV_COLUMNS.join(','), ...rows].join('\r\n');
 }
 
@@ -472,6 +518,7 @@ const HEADER_ALIASES = {
   category: ['categoria', 'category'],
   currency: ['moneda', 'currency', 'divisa'],
   tags: ['etiquetas', 'tags', 'etiqueta'],
+  account: ['cuenta', 'account'],
 };
 
 function parseCsvAmount(s) {
@@ -521,6 +568,7 @@ async function importCsv(text, preview = false) {
     items.push({
       type, amount: Math.abs(raw), currency: get('currency') || undefined, description: get('description'),
       category: get('category'), date: date || undefined, tags: get('tags'),
+      ...(get('account') ? { account: get('account') } : {}),
     });
   }
   const counts = new Map();
@@ -541,6 +589,7 @@ async function importCsv(text, preview = false) {
   }
   if (!preview && additions.length) {
     db.transactions.push(...additions);
+    for (const tx of additions) applyTxAccount(tx, 1);
     save();
   }
   return { imported: preview ? 0 : additions.length, pending: additions.length, skipped, duplicates };
@@ -584,6 +633,10 @@ async function loadDemo() {
     add(o + 16, 'expense', 23000, 'Taxi', 'Transporte', [], efectivo?.id);
   }
   await addTransactions(items, 'demo');
+  // El historial de ejemplo no debe distorsionar los saldos: quedan en valores realistas
+  if (efectivo) efectivo.balance = roundAmt(250000);
+  bancolombia.balance = roundAmt(2500000);
+  nequi.balance = roundAmt(450000);
   db.budgets = { ...db.budgets, Comida: Math.round(450000 * k), Mercado: Math.round(500000 * k), Transporte: Math.round(250000 * k), Entretenimiento: Math.round(120000 * k) };
   if (!db.recurring.length) {
     db.recurring.push({ id: uid(), type: 'expense', amount: roundAmt(26900), currency: cur, description: 'Netflix', category: 'Entretenimiento', frequency: 'monthly', nextDate: advance(day(5), 'monthly'), tags: ['suscripcion'], accountId: nequi.id, active: true });
@@ -681,7 +734,12 @@ async function api(req, res, url) {
     if (!String(text || '').trim()) throw httpError(400, 'Escribe o dicta un movimiento');
     const out = await parseWithAI(String(text).slice(0, 4000), { baseCurrency: db.settings.baseCurrency, accounts: db.accounts, categories: allCategories() });
     out.items = out.items.map((i) => i.type === 'transfer'
-      ? { ...i, currency: i.currency || db.settings.baseCurrency, fromAccountId: i.fromAccountId || db.settings.defaultAccountId, toAccountId: i.toAccountId || db.accounts.find((a) => a.id !== (i.fromAccountId || db.settings.defaultAccountId))?.id || '' }
+      ? {
+          ...i,
+          currency: i.currency || db.settings.baseCurrency,
+          fromAccountId: i.fromAccountId || db.settings.defaultAccountId,
+          toAccountId: i.toAccountId || (i.toAccountName ? '__new__' : (db.accounts.find((a) => a.id !== (i.fromAccountId || db.settings.defaultAccountId))?.id || '')),
+        }
       : { ...i, currency: i.currency || db.settings.baseCurrency, accountId: i.accountId || db.settings.defaultAccountId });
     return send(res, 200, out);
   }
@@ -706,6 +764,11 @@ async function api(req, res, url) {
     const idx = list.findIndex((c) => c === name);
     if (idx < 0) throw httpError(404, 'Categoría personalizada no encontrada');
     list.splice(idx, 1);
+    // Lo que usaba la categoría pasa a la genérica y su límite deja de aplicarse
+    const fallback = type === 'income' ? 'Otros ingresos' : 'Otros';
+    for (const t of db.transactions) if (t.type === type && t.category === name) t.category = fallback;
+    for (const r of db.recurring) if ((r.type === 'income' ? 'income' : 'expense') === type && r.category === name) r.category = fallback;
+    if (type === 'expense') delete db.budgets[name];
     save();
     return send(res, 200, { categories: allCategories(), customCategories: db.settings.customCategories });
   }
@@ -754,37 +817,16 @@ async function api(req, res, url) {
       if (db.accounts.length <= 1) throw httpError(409, 'Debes conservar al menos una cuenta');
       db.accounts.splice(i, 1);
       if (db.settings.defaultAccountId === acc.id) db.settings.defaultAccountId = db.accounts[0].id;
+      // Sus movimientos y recurrentes se conservan sin cuenta, para que una edición posterior no los cobre a otra
+      for (const t of db.transactions) if (t.accountId === acc.id) { t.accountId = null; t.amountAccount = null; }
+      for (const r of db.recurring) if (r.accountId === acc.id) r.accountId = null;
       save();
       return send(res, 200, { ok: true });
     }
   }
 
   if (p === '/api/transfers' && M === 'POST') {
-    const b = await readJson(req);
-    const from = db.accounts.find((a) => a.id === b.fromAccountId);
-    const to = db.accounts.find((a) => a.id === b.toAccountId);
-    if (!from || !to) throw httpError(404, 'Cuenta de origen o destino no encontrada');
-    if (from.id === to.id) throw httpError(400, 'Elige dos cuentas diferentes');
-    const rawAmount = Number(b.amount);
-    if (!Number.isFinite(rawAmount) || rawAmount <= 0) throw httpError(400, 'El monto debe ser mayor que cero');
-    const srcCurrency = String(b.currency || from.currency).toUpperCase();
-    const fromAmount = Math.round((await convert(rawAmount, srcCurrency, from.currency)) * 100) / 100;
-    const toAmount = Math.round((await convert(rawAmount, srcCurrency, to.currency)) * 100) / 100;
-    const tr = {
-      id: uid(),
-      fromAccountId: from.id,
-      toAccountId: to.id,
-      amount: fromAmount,
-      fromCurrency: from.currency,
-      toAmount,
-      toCurrency: to.currency,
-      description: String(b.description || `Transferencia de ${from.name} a ${to.name}`).trim().slice(0, 120),
-      date: validDate(b.date) ? b.date : isoDate(new Date()),
-      createdAt: new Date().toISOString(),
-    };
-    from.balance = Math.round((from.balance - tr.amount) * 100) / 100;
-    to.balance = Math.round((to.balance + tr.toAmount) * 100) / 100;
-    db.transfers.push(tr);
+    const tr = await createTransfer(await readJson(req));
     save();
     return send(res, 201, tr);
   }
@@ -810,7 +852,8 @@ async function api(req, res, url) {
     if (i < 0) throw httpError(404, 'Movimiento no encontrado');
     if (M === 'PUT') {
       const old = db.transactions[i];
-      const tx = await buildTx({ ...old, ...(await readJson(req)) }, old.source);
+      // Un movimiento que no tenía cuenta sigue sin cuenta salvo que la edición la indique
+      const tx = await buildTx({ accountId: null, ...old, ...(await readJson(req)) }, old.source);
       applyTxAccount(old, -1);
       applyTxAccount(tx, 1);
       db.transactions[i] = { ...old, ...tx, id: old.id, source: old.source, createdAt: old.createdAt };
@@ -929,8 +972,9 @@ async function api(req, res, url) {
 
   if (p === '/api/demo' && M === 'POST') { await loadDemo(); return send(res, 200, { ok: true }); }
   if (p === '/api/reset' && M === 'POST') {
-    const { settings } = db;
+    const settings = { ...db.settings, defaultAccountId: 'efectivo' };
     db = { ...freshDb(), settings };
+    db.accounts[0].currency = settings.baseCurrency;
     save();
     return send(res, 200, { ok: true });
   }
@@ -994,7 +1038,7 @@ async function whatsapp(req, res, url) {
             const { answer } = await askAI(text.slice(1).trim() || 'resumen', db, fmt);
             replies.push([msg.from, answer]);
           } else {
-            if (msg.id && db.transactions.some((t) => t.whatsappId === msg.id)) continue;
+            if (msg.id && (db.transactions.some((t) => t.whatsappId === msg.id) || db.transfers.some((t) => t.whatsappId === msg.id))) continue;
             const out = await ingest(text, 'whatsapp');
             if (msg.id) for (const tx of out.saved) tx.whatsappId = msg.id;
             replies.push([msg.from, out.message]);
