@@ -13,6 +13,7 @@ let S = null; // estado del servidor
 const ui = {
   view: 'inicio',
   prevView: 'inicio',
+  prevNavIdx: 0,
   txDetailId: null,
   trDetailId: null,
   hideDetailAmount: false,
@@ -67,6 +68,16 @@ const UI = {
   analytics: '<path d="M21 12A9 9 0 1 1 12 3v9z"/><path d="M21.2 9A9 9 0 0 0 15 2.8V9z"/>',
 };
 const ico = (name) => svg(UI[name]);
+const UI_SOLID = {
+  home: '<path fill="currentColor" stroke="none" fill-rule="evenodd" clip-rule="evenodd" d="M12 2.4 2.6 10a1 1 0 0 0 .6 1.8H4v8.2A1.8 1.8 0 0 0 5.8 21.8H9.5v-5.5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v5.5h3.7a1.8 1.8 0 0 0 1.8-1.8V11.8h.8a1 1 0 0 0 .6-1.8L12 2.4z"/>',
+  list: '<path fill="currentColor" stroke="none" fill-rule="evenodd" clip-rule="evenodd" d="M6.5 3A3.5 3.5 0 0 0 3 6.5v11A3.5 3.5 0 0 0 6.5 21h11a3.5 3.5 0 0 0 3.5-3.5v-11A3.5 3.5 0 0 0 17.5 3h-11zM7 8.5a1 1 0 0 1 1-1h8a1 1 0 1 1 0 2H8a1 1 0 0 1-1-1zm0 4a1 1 0 0 1 1-1h8a1 1 0 1 1 0 2H8a1 1 0 0 1-1-1zm1 3a1 1 0 1 0 0 2h5a1 1 0 1 0 0-2H8z"/>',
+  analytics: '<path fill="currentColor" stroke="none" d="M11 3.05A9 9 0 1 0 20.95 13H11V3.05z"/><path fill="currentColor" stroke="none" d="M13 2.05V11h8.95A9 9 0 0 0 13 2.05z" opacity=".85"/>',
+  plan: '<rect x="3" y="10" width="4.5" height="10" rx="1.5" fill="currentColor" stroke="none"/><rect x="9.75" y="4" width="4.5" height="16" rx="1.5" fill="currentColor" stroke="none"/><rect x="16.5" y="13" width="4.5" height="7" rx="1.5" fill="currentColor" stroke="none"/>',
+  chat: '<path fill="currentColor" stroke="none" d="M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9.4L4.2 21.2A.7.7 0 0 1 3 20.7V6a2 2 0 0 1 2-2z"/>',
+  users: '<circle cx="9" cy="8.5" r="3.2" fill="currentColor" stroke="none"/><path fill="currentColor" stroke="none" d="M3 19.5a6 6 0 0 1 12 0v.5H3v-.5z"/><circle cx="16.8" cy="9.5" r="2.4" fill="currentColor" stroke="none"/><path fill="currentColor" stroke="none" d="M16.2 14a5 5 0 0 1 4.8 5v1h-4.5v-.5a7.3 7.3 0 0 0-1.4-4.3c.3-.8.7-1.2 1.1-1.2z"/>',
+  settings: '<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2.6" fill="currentColor"/><circle cx="8" cy="17" r="2.6" fill="currentColor"/>',
+};
+const navIco = (name, active) => svg(active && UI_SOLID[name] ? UI_SOLID[name] : UI[name]);
 
 const ACCOUNT_TYPES = {
   efectivo: ['Efectivo', '#16a34a', 'wallet'],
@@ -530,7 +541,8 @@ function viewInicio() {
       ${delta === null ? '' : `<div class="delta">${delta === 0 ? 'Gastas lo mismo que el mes anterior' : `Gastas ${Math.abs(delta)}% ${delta > 0 ? 'más' : 'menos'} que el mes anterior`}</div>`}
     </section>` : '';
 
-  return `${head('Hola', { sub: monthLabel(currentMonth) })}
+  const greeting = S.settings?.userName ? `Hola, ${S.settings.userName}` : 'Hola, Santiago';
+  return `${head(greeting, { sub: monthLabel(currentMonth) })}
   <div class="grid">
     ${hero}
     ${S.transactions.length || w.has('cuentas') ? cards.join('') : ''}
@@ -681,7 +693,7 @@ function viewMovimientos() {
   const tags = [...new Set(S.transactions.flatMap((t) => t.tags))].sort();
   const cats = [...S.categories.expense, ...S.categories.income];
   const typeChip = (v, l) => `<button class="chip" data-action="f-type" data-type="${v}" aria-pressed="${f.type === v}">${l}</button>`;
-  return `${head('Movimientos', { extra: `<button class="btn primary" data-action="new">${ico('plus')} Nuevo</button>` })}
+  return `${head('Movimientos')}
   <div class="toolbar">
     <input type="search" id="q" placeholder="Buscar por descripción, #etiqueta o monto" value="${esc(f.q)}" aria-label="Buscar">
     <select data-filter="category" aria-label="Categoría">${SEL}${opts([['', 'Todas las categorías'], ...cats], f.category)}</select>
@@ -1006,9 +1018,33 @@ function viewAjustes() {
 const VIEWS = { inicio: viewInicio, movimientos: viewMovimientos, resumen: viewResumen, plan: viewPlan, listas: viewListas, asistente: viewAsistente, ajustes: viewAjustes };
 
 function navHtml() {
-  const item = ([v, icon, label, desk]) => `<button class="${desk ? 'desk' : ''}" data-action="go" data-view="${v}" ${ui.view === v ? 'aria-current="page"' : ''}><span class="ico">${ico(icon)}</span><span class="nav-lbl">${label}</span></button>`;
-  return `${brandHtml()}
-    ${NAV.map(item).join('')}`;
+  const item = ([v, icon, label, desk]) => {
+    const active = ui.view === v;
+    return `<button class="${desk ? 'desk' : ''}" data-action="go" data-view="${v}" aria-label="${label}" ${active ? 'aria-current="page"' : ''}><span class="ico">${navIco(icon, active)}</span><span class="nav-lbl">${label}</span></button>`;
+  };
+  return `${brandHtml()}<span class="nav-pill" aria-hidden="true"></span>${NAV.map(item).join('')}`;
+}
+
+function syncNavPill() {
+  const pill = $('#nav .nav-pill');
+  if (!pill) return;
+  const mobileTabs = NAV.filter(([, , , desk]) => !desk).map(([v]) => v);
+  const idx = mobileTabs.indexOf(ui.view);
+  if (idx < 0) { pill.style.opacity = '0'; return; }
+  pill.style.opacity = '1';
+  const prev = ui.prevNavIdx;
+  if (prev >= 0 && prev !== idx) {
+    pill.style.transition = 'none';
+    pill.style.transform = `translateX(${prev * 100}%)`;
+    pill.getBoundingClientRect();
+    pill.style.transition = '';
+    const main = $('#main');
+    main.classList.remove('view-slide-l', 'view-slide-r');
+    void main.offsetWidth;
+    main.classList.add(idx > prev ? 'view-slide-r' : 'view-slide-l');
+  }
+  pill.style.transform = `translateX(${idx * 100}%)`;
+  ui.prevNavIdx = idx;
 }
 
 function render() {
@@ -1027,9 +1063,10 @@ function render() {
   document.body.classList.toggle('subview', isSubview);
   if (fab) {
     if (!fab.innerHTML) fab.innerHTML = ico('plus');
-    fab.hidden = isSubview;
+    fab.hidden = isSubview || ui.view !== 'inicio';
   }
   $('#nav').innerHTML = navHtml();
+  syncNavPill();
   $('#main').innerHTML = detailTx ? viewTxDetail(detailTx) : detailTr ? viewTransferDetail(detailTr) : VIEWS[ui.view]();
   const chat = $('#chat');
   if (chat) chat.scrollTop = chat.scrollHeight;
