@@ -79,6 +79,122 @@ test('CSV, recurrentes, guardado y restauración en un destino vacío', { timeou
   }
 });
 
+test('configurar como crédito una cuenta vacía conserva su identificador y protege cuentas con historial', { timeout: 20000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'finanzas-credit-convert-'));
+  let app;
+  try {
+    app = await launch(root);
+    const empty = await app.call('/api/accounts', { name: 'Mastercard', type: 'banco', balance: 0 });
+    const config = { issuer: 'Bancolombia', limit: 1300000, initialDebt: 50000, cutDay: 30, payDay: 17 };
+    const card = await app.call('/api/credit-cards/' + empty.id, config, 'PUT');
+    assert.deepEqual([card.id, card.type, card.creditStatus.debt, card.creditStatus.available], [empty.id, 'credito', 50000, 1250000]);
+    assert.equal((await app.call('/api/accounts')).filter((item) => item.name === 'Mastercard').length, 1);
+
+    const used = await app.call('/api/accounts', { name: 'Cuenta con historial', type: 'banco', balance: 10000 });
+    await app.call('/api/transactions', { amount: 10000, description: 'Taxi', accountId: used.id });
+    const refused = await fetch(app.url + '/api/credit-cards/' + used.id, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(config),
+    });
+    assert.equal(refused.status, 409);
+    const state = await app.call('/api/state');
+    assert.equal(state.accounts.find((account) => account.id === used.id).type, 'banco');
+    assert.equal(state.transactions[0].accountId, used.id);
+  } finally {
+    if (app) await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('compras, abonos y extracto de crédito conservan cupo, efectivo y recordatorios', { timeout: 20000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'finanzas-credit-'));
+  let app;
+  try {
+    app = await launch(root);
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
+    const shift = (days) => new Date(Date.parse(today + 'T00:00:00Z') + days * 86400000).toISOString().slice(0, 10);
+    const cash = await app.call('/api/accounts', { name: 'Ahorros', type: 'banco', balance: 500000, isDefault: true });
+    const card = await app.call('/api/credit-cards', {
+      name: 'Visa personal', issuer: 'Bancolombia', limit: 2000000,
+      initialDebt: 120000, cutDay: 12, payDay: 25, remindDays: 3, isDefault: true,
+    });
+    assert.equal(card.creditStatus.available, 1880000);
+    assert.equal((await app.call('/api/state')).settings.defaultAccountId, cash.id);
+    const demo = await fetch(app.url + '/api/demo', { method: 'POST' });
+    assert.equal(demo.status, 409);
+    await app.call('/api/accounts/' + card.id + '/statement', {
+      cutDate: shift(-5), dueDate: shift(2), total: 120000, minimum: 25000, externalPaid: 0,
+    }, 'PUT');
+    const { items: purchase } = await app.call('/api/parse', { text: 'pagué 80 mil en Éxito con la tarjeta de crédito Bancolombia' });
+    assert.deepEqual(purchase.map((t) => [t.type, t.amount, t.accountId]), [['expense', 80000, card.id]]);
+    await app.call('/api/transactions', { items: purchase });
+    const { items: abono } = await app.call('/api/parse', { text: 'aboné 30 mil a la tarjeta de crédito Bancolombia desde Ahorros' });
+    assert.deepEqual(abono.map((t) => [t.type, t.creditAction, t.fromAccountId, t.toAccountId]), [['transfer', 'payment', cash.id, card.id]]);
+    const { items: withoutSource } = await app.call('/api/parse', { text: 'pagué 30 mil a Visa personal' });
+    assert.deepEqual(withoutSource.map((t) => [t.creditAction, t.fromAccountId, t.toAccountId]), [['payment', '', card.id]]);
+    const { saved: [payment] } = await app.call('/api/transactions', { items: abono });
+    assert.equal(payment.kind, 'creditPayment');
+    let state = await app.call('/api/state');
+    let status = state.accounts.find((a) => a.id === card.id).creditStatus;
+    assert.deepEqual([status.debt, status.available, status.statement.pending, status.statement.minimumPending, status.reminder.pending],
+      [170000, 1830000, 90000, 0, 90000]);
+    assert.equal(state.accounts.find((a) => a.id === cash.id).balance, 470000);
+    assert.equal(state.transactions.length, 1);
+
+    await app.call('/api/transfers', { fromAccountId: cash.id, toAccountId: card.id, amount: 90000 });
+    state = await app.call('/api/state');
+    assert.equal(state.accounts.find((a) => a.id === card.id).creditStatus.reminder, null);
+    await app.call('/api/transfers/' + payment.id, undefined, 'DELETE');
+    status = (await app.call('/api/state')).accounts.find((a) => a.id === card.id).creditStatus;
+    assert.equal(status.reminder.pending, 30000);
+
+    await app.call('/api/accounts', { name: 'Mastercard', issuer: 'Bancolombia', type: 'credito', limit: 500000, cutDay: 12, payDay: 25 });
+    const { items: ambiguous } = await app.call('/api/parse', { text: 'compré 25 mil con la tarjeta de crédito Bancolombia' });
+    assert.equal(ambiguous[0].accountId, '');
+    const refused = await fetch(app.url + '/api/transactions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items: ambiguous }) });
+    assert.equal(refused.status, 400);
+    await app.close();
+    app = undefined;
+    app = await launch(root);
+    state = await app.call('/api/state');
+    assert.equal(state.accounts.find((a) => a.id === card.id).creditStatus.statement.pending, 30000);
+    assert.equal(state.transactions.length, 1);
+  } finally {
+    if (app) await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('los planes conservan límites previos y registran aportes sin mover saldos', { timeout: 20000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'finanzas-plans-'));
+  let app;
+  try {
+    app = await launch(root);
+    await app.call('/api/budgets', { Transporte: 300000, Mercado: 400000 }, 'PUT');
+    const limit = await app.call('/api/plans', {
+      kind: 'limit', legacyCategory: 'Transporte', category: 'Transporte', amount: 300000,
+      period: 'fortnight', start: '2026-02-20', repeat: true,
+    });
+    assert.deepEqual([limit.start, limit.end, limit.repeat], ['2026-02-16', '2026-02-28', true]);
+    const goal = await app.call('/api/plans', { kind: 'goal', name: 'Viaje', amount: 100000 });
+    await app.call(`/api/plans/${goal.id}/contributions`, { amount: 45000 });
+    await app.call(`/api/plans/${goal.id}/contributions`, { amount: 55000 });
+    const edited = await app.call('/api/plans/' + goal.id, { name: 'Viaje en familia', amount: 100000 }, 'PUT');
+    assert.deepEqual(edited.contributions.map((entry) => entry.amount), [45000, 55000]);
+    await app.close();
+    app = await launch(root);
+    const state = await app.call('/api/state');
+    assert.deepEqual(state.budgets, { Mercado: 400000 });
+    assert.equal(state.transactions.length, 0);
+    assert.equal(state.accounts[0].balance, 0);
+    assert.equal(state.plans.find((plan) => plan.id === goal.id).contributions.length, 2);
+    await app.call('/api/plans/' + limit.id, undefined, 'DELETE');
+    assert.deepEqual((await app.call('/api/state')).plans.map((plan) => plan.id), [goal.id]);
+  } finally {
+    if (app) await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('cuentas bancarias, cuenta por defecto Efectivo y transferencias', { timeout: 20000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'finanzas-accounts-'));
   let app;
@@ -91,8 +207,9 @@ test('cuentas bancarias, cuenta por defecto Efectivo y transferencias', { timeou
     assert.equal(state.accounts[0].balance, 0);
 
     // Gasto sin cuenta explícita descuenta de Efectivo
-    const { saved: [tx1] } = await app.call('/api/transactions', { amount: 20000, description: 'Almuerzo', type: 'expense' });
+    const { saved: [tx1] } = await app.call('/api/transactions', { amount: 20000, description: 'Almuerzo', note: '  Con amigos  ', type: 'expense' });
     assert.equal(tx1.accountId, 'efectivo');
+    assert.equal(tx1.note, 'Con amigos');
     state = await app.call('/api/state');
     assert.equal(state.accounts[0].balance, -20000);
 
@@ -105,12 +222,14 @@ test('cuentas bancarias, cuenta por defecto Efectivo y transferencias', { timeou
     const nequi = await app.call('/api/accounts', { name: 'Nequi', type: 'billetera', currency: 'COP', balance: 50000 });
     const tr = await app.call('/api/transfers', { fromAccountId: 'efectivo', toAccountId: nequi.id, amount: 30000 });
     state = await app.call('/api/state');
+    assert.equal(state.transfers[0].amountBase, 30000);
     assert.equal(state.accounts.find((a) => a.id === 'efectivo').balance, 50000);
     assert.equal(state.accounts.find((a) => a.id === nequi.id).balance, 80000);
 
     // Editar tx1 para que salga de Nequi por 25000: revierte Efectivo (+20000) y descuenta Nequi (-25000)
     await app.call('/api/transactions/' + tx1.id, { amount: 25000, accountId: nequi.id }, 'PUT');
     state = await app.call('/api/state');
+    assert.equal(state.transactions.find((t) => t.id === tx1.id).note, 'Con amigos');
     assert.equal(state.accounts.find((a) => a.id === 'efectivo').balance, 70000);
     assert.equal(state.accounts.find((a) => a.id === nequi.id).balance, 55000);
 
@@ -132,10 +251,13 @@ test('cuentas bancarias, cuenta por defecto Efectivo y transferencias', { timeou
     assert.equal(parsedTr.items[0].toAccountId, nequi.id);
 
     // Categorías personalizadas desde Ajustes
-    const catsRes = await app.call('/api/categories', { type: 'expense', name: 'Suscripciones IA' });
+    const appearance = { type: 'expense', name: 'Suscripciones IA', icon: 'Recibo', color: '#7c3aed' };
+    const catsRes = await app.call('/api/categories', appearance);
     assert.ok(catsRes.categories.expense.includes('Suscripciones IA'));
+    assert.deepEqual((await app.call('/api/state')).settings.categoryAppearance, [appearance]);
     const delCatRes = await app.call('/api/categories', { type: 'expense', name: 'Suscripciones IA' }, 'DELETE');
     assert.ok(!delCatRes.categories.expense.includes('Suscripciones IA'));
+    assert.deepEqual((await app.call('/api/state')).settings.categoryAppearance, []);
   } finally {
     if (app) await app.close();
     await rm(root, { recursive: true, force: true });
