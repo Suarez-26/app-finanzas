@@ -164,6 +164,14 @@ Cada cuenta (banco, billetera, tarjeta, efectivo o bolsillo) guarda su saldo act
 - **Bolsillos:** «pasé 100 mil al bolsillo viaje» propone crear ese bolsillo como cuenta nueva al confirmar en la app. Las automatizaciones solo transfieren entre cuentas que ya existen.
 - **Corregir un saldo:** edita la cuenta y escribe el saldo real.
 
+## Tarjetas de crédito
+
+En **Inicio → Mis cuentas → + Tarjeta**, registra el cupo, la deuda inicial y los días habituales de corte y pago. El cupo va aparte de tu dinero disponible.
+
+- **Compra por texto o voz:** «Pagué 80 mil en Éxito con la tarjeta de crédito Bancolombia». Registra el gasto y ocupa cupo sin descontar de una cuenta de ahorros.
+- **Abono:** «Aboné 30 mil a la tarjeta de crédito Bancolombia desde Ahorros». También puedes usar **Registrar abono** en la tarjeta. El dinero sale de Ahorros y reduce la deuda, sin volver a contarse como gasto.
+- **Extracto y aviso:** confirma las fechas y el total original del banco en **Extracto vigente**. Bolsillo resta los abonos a la tarjeta registrados después de la fecha de corte y los que indiques como externos. Inicio muestra el monto pendiente desde la antelación configurada y hasta cubrirlo.
+
 ## Categorías personalizadas
 
 En **Ajustes → Categorías** agregas categorías de gasto o ingreso. Al eliminar una, sus movimientos pasan a «Otros» u «Otros ingresos» y se quita su presupuesto.
