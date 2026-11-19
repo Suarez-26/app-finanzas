@@ -192,7 +192,7 @@ async function getRates() {
 async function convert(amount, from, to) {
   if (from === to) return amount;
   const { rates } = await getRates();
-  if (!rates[from] || !rates[to]) throw httpError(400, `Moneda no soportada: ${rates[from] ? to : from}`);
+  if (!rates[from] || !rates[to]) throw httpError(400, `No tenemos la tasa de ${rates[from] ? to : from}. Elige otra moneda.`);
   return (amount / rates[from]) * rates[to];
 }
 
@@ -310,7 +310,7 @@ function canConfigureAsCredit(account) {
 
 async function buildTx(input, source = 'manual', previous) {
   const amount = Number(input.amount);
-  if (!Number.isFinite(amount) || amount <= 0) throw httpError(400, 'El monto debe ser un número mayor que cero');
+  if (!Number.isFinite(amount) || amount <= 0) throw httpError(400, 'Escribe un monto mayor que 0.');
   const type = input.type === 'income' ? 'income' : 'expense';
   const currency = String(input.currency || db.settings.baseCurrency).toUpperCase();
   const description = String(input.description || '').trim().slice(0, 120);
@@ -362,7 +362,7 @@ async function createTransfer(b) {
   if (from.type === 'credito') throw httpError(400, 'El origen debe ser una cuenta con saldo, no una tarjeta de crédito');
   if (b.creditAction === 'payment' && to.type !== 'credito') throw httpError(400, 'Selecciona la tarjeta de crédito que vas a abonar');
   const rawAmount = Number(b.amount);
-  if (!Number.isFinite(rawAmount) || rawAmount <= 0) throw httpError(400, 'El monto debe ser mayor que cero');
+  if (!Number.isFinite(rawAmount) || rawAmount <= 0) throw httpError(400, 'Escribe un monto mayor que 0.');
   const srcCurrency = String(b.currency || from.currency).toUpperCase();
   const tr = {
     id: uid(),
@@ -546,7 +546,7 @@ function summaryLine(tx) {
 async function ingest(text, source) {
   const mode = source === 'notificacion' ? 'bank' : 'text';
   const { items } = await parseWithAI(text, { baseCurrency: db.settings.baseCurrency, mode, accounts: db.accounts });
-  if (!items.length) return { saved: [], message: 'No encontré ningún movimiento en el mensaje.' };
+  if (!items.length) return { saved: [], message: 'No encontré un monto. Prueba con «almuerzo 20 mil».' };
   // El aviso de un abono a la tarjeta viene del banco que lo debitó; sin cuenta reconocida se usa la predeterminada,
   // igual que con las compras con débito
   if (mode === 'bank') for (const it of items) if (it.creditAction === 'payment' && !it.fromAccountId) it.fromAccountId = db.settings.defaultAccountId;
@@ -634,7 +634,7 @@ const movementKey = (t) => JSON.stringify([t.date, t.type, t.amount, t.currency,
 
 async function importCsv(text, preview = false) {
   const rows = parseCsv(text);
-  if (rows.length < 2) throw httpError(400, 'El CSV no tiene filas de datos');
+  if (rows.length < 2) throw httpError(400, 'El archivo CSV está vacío. Revisa que tenga una fila por movimiento.');
   const header = rows[0].map((h) => norm(h.trim()).replace(/[^a-z_]/g, ''));
   const col = {};
   for (const [field, names] of Object.entries(HEADER_ALIASES)) col[field] = header.findIndex((h) => names.includes(h));
@@ -745,7 +745,7 @@ async function loadDemo() {
 
 // ---------- HTTP ----------
 
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.webmanifest': 'application/manifest+json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.webmanifest': 'application/manifest+json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2' };
 
 function send(res, status, body, headers = {}) {
   const isObj = typeof body === 'object' && !Buffer.isBuffer(body);
@@ -803,11 +803,11 @@ function publicState() {
   };
 }
 
-const findList = (code) => { const l = db.lists.find((x) => x.code === code); if (!l) throw httpError(404, 'Lista no encontrada'); return l; };
+const findList = (code) => { const l = db.lists.find((x) => x.code === code); if (!l) throw httpError(404, 'No encontramos esa lista. Revisa el enlace o pide uno nuevo.'); return l; };
 
 function listExpense(list, b) {
   const amount = Number(b.amount);
-  if (!Number.isFinite(amount) || amount <= 0) throw httpError(400, 'Monto inválido');
+  if (!Number.isFinite(amount) || amount <= 0) throw httpError(400, 'Escribe un monto mayor que 0.');
   if (!list.members.includes(b.paidBy)) throw httpError(400, 'Quien pagó debe ser miembro de la lista');
   const participants = (b.participants || []).filter((p) => list.members.includes(p));
   if (!participants.length) throw httpError(400, 'Elige al menos un participante');
@@ -842,7 +842,7 @@ async function api(req, res, url) {
     const name = String(b.name || '').trim().slice(0, 40);
     if (!name) throw httpError(400, 'Escribe el nombre de la categoría');
     const existing = allCategories()[type];
-    if (existing.some((c) => norm(c) === norm(name))) throw httpError(409, 'Ya existe una categoría con ese nombre');
+    if (existing.some((c) => norm(c) === norm(name))) throw httpError(409, 'Ya tienes una categoría con ese nombre. Usa otro.');
     db.settings.customCategories ??= { expense: [], income: [] };
     db.settings.customCategories[type].push(name);
     const icon = typeof b.icon === 'string' ? b.icon.trim().slice(0, 40) : '';
@@ -860,7 +860,7 @@ async function api(req, res, url) {
     const name = String(b.name || '').trim();
     const list = db.settings.customCategories?.[type] || [];
     const idx = list.findIndex((c) => c === name);
-    if (idx < 0) throw httpError(404, 'Categoría personalizada no encontrada');
+    if (idx < 0) throw httpError(404, 'Esa categoría ya no existe. Recarga Bolsillo para ver tus categorías.');
     list.splice(idx, 1);
     if (Array.isArray(db.settings.categoryAppearance)) {
       db.settings.categoryAppearance = db.settings.categoryAppearance.filter((entry) => entry.type !== type || entry.name !== name);
@@ -882,15 +882,15 @@ async function api(req, res, url) {
     const b = await readJson(req);
     const name = String(b.name || '').trim().slice(0, 40);
     if (!name) throw httpError(400, 'Ponle un nombre a la cuenta');
-    if (db.accounts.some((a) => norm(a.name) === norm(name))) throw httpError(409, 'Ya existe una cuenta con ese nombre');
+    if (db.accounts.some((a) => norm(a.name) === norm(name))) throw httpError(409, 'Ya tienes una cuenta con ese nombre. Usa otro.');
     const type = p === '/api/credit-cards' ? 'credito' : ACCOUNT_TYPES.includes(b.type) ? b.type : 'banco';
     const currency = String(b.currency || db.settings.baseCurrency).toUpperCase();
     const { rates } = await getRates();
-    if (!rates[currency]) throw httpError(400, 'Moneda no soportada');
+    if (!rates[currency]) throw httpError(400, 'Esa moneda no está disponible. Elige otra de la lista.');
     const credit = type === 'credito' ? creditConfig(b) : null;
     const balance = credit ? -creditMoney(b.initialDebt ?? 0, 'La deuda inicial')
       : b.balance === '' || b.balance === undefined ? 0 : Number(b.balance);
-    if (!Number.isFinite(balance)) throw httpError(400, 'Saldo inválido');
+    if (!Number.isFinite(balance)) throw httpError(400, 'Escribe el saldo solo con números, por ejemplo 150000.');
     const acc = { id: uid(), name, type, currency, balance: Math.round(balance * 100) / 100, createdAt: new Date().toISOString(),
       ...(credit ? { issuer: String(b.issuer || '').trim().slice(0, 40), last4: cardDigits(b.last4), credit } : {}) };
     db.accounts.push(acc);
@@ -900,7 +900,7 @@ async function api(req, res, url) {
   }
   if ((m = p.match(/^\/api\/accounts\/(\w+)\/statement$/)) && M === 'PUT') {
     const acc = db.accounts.find((a) => a.id === m[1] && a.type === 'credito');
-    if (!acc) throw httpError(404, 'Tarjeta de crédito no encontrada');
+    if (!acc) throw httpError(404, 'Esa tarjeta ya no existe. Recarga Bolsillo para ver tus tarjetas al día.');
     const { cutDate, dueDate, total, minimum, externalPaid } = await readJson(req);
     const now = isoDate(new Date());
     if (!validDate(cutDate) || cutDate > now || !validDate(dueDate) || dueDate <= cutDate) {
@@ -919,14 +919,14 @@ async function api(req, res, url) {
   const creditRoute = M === 'PUT' ? p.match(/^\/api\/credit-cards\/(\w+)$/) : null;
   if ((m = creditRoute || p.match(/^\/api\/accounts\/(\w+)$/))) {
     const i = db.accounts.findIndex((a) => a.id === m[1]);
-    if (i < 0) throw httpError(404, 'Cuenta no encontrada');
+    if (i < 0) throw httpError(404, 'Esa cuenta ya no existe. Recarga Bolsillo para ver tus cuentas al día.');
     const acc = db.accounts[i];
     if (M === 'PUT') {
       const b = await readJson(req);
       if (b.name !== undefined) {
         const name = String(b.name).trim().slice(0, 40);
         if (!name) throw httpError(400, 'El nombre no puede estar vacío');
-        if (db.accounts.some((a) => a.id !== acc.id && norm(a.name) === norm(name))) throw httpError(409, 'Ya existe una cuenta con ese nombre');
+        if (db.accounts.some((a) => a.id !== acc.id && norm(a.name) === norm(name))) throw httpError(409, 'Ya tienes una cuenta con ese nombre. Usa otro.');
         acc.name = name;
       }
       const type = creditRoute ? 'credito' : b.type;
@@ -935,7 +935,7 @@ async function api(req, res, url) {
         throw httpError(409, 'Solo puedes convertir una cuenta sin saldo, historial ni recurrentes, que no sea la predeterminada');
       }
       if (ACCOUNT_TYPES.includes(type)) {
-        if (!creditRoute && (acc.type === 'credito') !== (type === 'credito')) throw httpError(400, 'Configura la tarjeta desde Mis cuentas');
+        if (!creditRoute && (acc.type === 'credito') !== (type === 'credito')) throw httpError(400, 'Configura la tarjeta desde Más → Ajustes → Cuentas y tarjetas.');
         acc.type = type;
       }
       if (acc.type === 'credito') {
@@ -945,7 +945,7 @@ async function api(req, res, url) {
         if (converting) acc.balance = -creditMoney(b.initialDebt ?? 0, 'La deuda inicial');
       } else if (b.balance !== undefined) {
         const balance = Number(b.balance);
-        if (!Number.isFinite(balance)) throw httpError(400, 'Saldo inválido');
+        if (!Number.isFinite(balance)) throw httpError(400, 'Escribe el saldo solo con números, por ejemplo 150000.');
         acc.balance = Math.round(balance * 100) / 100;
       }
       if (b.isDefault && acc.type !== 'credito') db.settings.defaultAccountId = acc.id;
@@ -953,7 +953,7 @@ async function api(req, res, url) {
       return send(res, 200, accountView(acc));
     }
     if (M === 'DELETE') {
-      if (db.accounts.length <= 1) throw httpError(409, 'Debes conservar al menos una cuenta');
+      if (db.accounts.length <= 1) throw httpError(409, 'Bolsillo necesita al menos una cuenta. Crea otra antes de eliminar esta.');
       // Una tarjeta sin deuda se puede eliminar: sus compras quedan sin cuenta y sus abonos muestran «Cuenta eliminada»
       if (acc.type === 'credito' && acc.balance < 0) throw httpError(409, 'Paga la deuda de la tarjeta antes de eliminarla');
       db.accounts.splice(i, 1);
@@ -973,7 +973,7 @@ async function api(req, res, url) {
   }
   if ((m = p.match(/^\/api\/transfers\/(\w+)$/)) && M === 'DELETE') {
     const i = db.transfers.findIndex((t) => t.id === m[1]);
-    if (i < 0) throw httpError(404, 'Transferencia no encontrada');
+    if (i < 0) throw httpError(404, 'Esa transferencia ya no existe. Recarga Bolsillo para ver la lista al día.');
     const [tr] = db.transfers.splice(i, 1);
     const from = db.accounts.find((a) => a.id === tr.fromAccountId);
     const to = db.accounts.find((a) => a.id === tr.toAccountId);
@@ -990,7 +990,7 @@ async function api(req, res, url) {
   }
   if ((m = p.match(/^\/api\/transactions\/(\w+)$/))) {
     const i = db.transactions.findIndex((t) => t.id === m[1]);
-    if (i < 0) throw httpError(404, 'Movimiento no encontrado');
+    if (i < 0) throw httpError(404, 'Ese movimiento ya no existe. Recarga Bolsillo para ver la lista al día.');
     if (M === 'PUT') {
       const old = db.transactions[i];
       // Un movimiento que no tenía cuenta sigue sin cuenta salvo que la edición la indique
@@ -1036,7 +1036,7 @@ async function api(req, res, url) {
   }
   if ((m = p.match(/^\/api\/plans\/([a-f0-9]+)(\/contributions)?$/))) {
     const index = db.plans.findIndex((plan) => plan.id === m[1]);
-    if (index < 0) throw httpError(404, 'Plan no encontrado');
+    if (index < 0) throw httpError(404, 'Ese plan ya no existe. Recarga Bolsillo para ver tus planes al día.');
     const plan = db.plans[index];
     if (m[2] && M === 'POST') {
       if (plan.kind !== 'goal') throw httpError(400, 'Solo puedes registrar aportes en una meta');
@@ -1064,8 +1064,8 @@ async function api(req, res, url) {
   if (p === '/api/recurring' && M === 'POST') {
     const b = await readJson(req);
     const base = await buildTx(b);
-    if (!['daily', 'weekly', 'monthly', 'yearly'].includes(b.frequency)) throw httpError(400, 'Frecuencia inválida');
-    if (b.nextDate && !validDate(b.nextDate)) throw httpError(400, 'Fecha inicial inválida');
+    if (!['daily', 'weekly', 'monthly', 'yearly'].includes(b.frequency)) throw httpError(400, 'Elige cada cuánto se repite: diario, semanal, mensual o anual.');
+    if (b.nextDate && !validDate(b.nextDate)) throw httpError(400, 'Elige una fecha de inicio válida.');
     const start = b.nextDate || isoDate(new Date());
     const r = { id: uid(), type: base.type, amount: base.amount, currency: base.currency, description: base.description, category: base.category, tags: base.tags, accountId: base.accountId || db.settings.defaultAccountId, frequency: b.frequency, nextDate: start, anchorDate: start, active: true };
     db.recurring.push(r);
@@ -1075,7 +1075,7 @@ async function api(req, res, url) {
   }
   if ((m = p.match(/^\/api\/recurring\/(\w+)$/))) {
     const i = db.recurring.findIndex((r) => r.id === m[1]);
-    if (i < 0) throw httpError(404, 'Recurrente no encontrado');
+    if (i < 0) throw httpError(404, 'Ese recurrente ya no existe. Recarga Bolsillo para ver la lista al día.');
     if (M === 'PUT') { const b = await readJson(req); if (typeof b.active === 'boolean') db.recurring[i].active = b.active; save(); return send(res, 200, db.recurring[i]); }
     if (M === 'DELETE') { db.recurring.splice(i, 1); save(); return send(res, 200, { ok: true }); }
   }
@@ -1099,7 +1099,7 @@ async function api(req, res, url) {
   if ((m = p.match(/^\/api\/lists\/(\w+)\/members$/)) && M === 'POST') {
     const list = findList(m[1]);
     const name = String((await readJson(req)).name || '').trim().slice(0, 30);
-    if (!name || list.members.includes(name)) throw httpError(400, 'Nombre vacío o repetido');
+    if (!name || list.members.includes(name)) throw httpError(400, 'Escribe un nombre que no tenga otra persona de la lista.');
     list.members.push(name);
     save();
     return send(res, 201, list);
@@ -1120,13 +1120,14 @@ async function api(req, res, url) {
   if (p === '/api/settings' && M === 'PUT') {
     const b = await readJson(req);
     if (['auto', 'light', 'dark'].includes(b.theme)) db.settings.theme = b.theme;
+    if (typeof b.userName === 'string') db.settings.userName = b.userName.trim().replace(/\s+/g, ' ').slice(0, 40);
     if (Array.isArray(b.widgets)) db.settings.widgets = b.widgets.filter((w) => DEFAULT_WIDGETS.includes(w));
     if (b.defaultAccountId && db.accounts.some((a) => a.id === b.defaultAccountId && a.type !== 'credito')) db.settings.defaultAccountId = b.defaultAccountId;
     if (b.regenerateToken) db.settings.token = crypto.randomBytes(18).toString('base64url');
     if (b.baseCurrency && b.baseCurrency !== db.settings.baseCurrency) {
       const cur = String(b.baseCurrency).toUpperCase();
       const { rates } = await getRates();
-      if (!rates[cur]) throw httpError(400, 'Moneda no soportada');
+      if (!rates[cur]) throw httpError(400, 'Esa moneda no está disponible. Elige otra de la lista.');
       db.settings.baseCurrency = cur;
       for (const t of db.transactions) t.amountBase = Math.round((await convert(t.amount, t.currency, cur)) * 100) / 100;
       for (const plan of db.plans) if (plan.kind === 'limit') {
@@ -1142,7 +1143,7 @@ async function api(req, res, url) {
     const amount = Number(url.searchParams.get('amount'));
     const from = (url.searchParams.get('from') || '').toUpperCase();
     const to = (url.searchParams.get('to') || db.settings.baseCurrency).toUpperCase();
-    if (!Number.isFinite(amount)) throw httpError(400, 'Monto inválido');
+    if (!Number.isFinite(amount)) throw httpError(400, 'Escribe un monto mayor que 0.');
     return send(res, 200, { amount, from, to, result: await convert(amount, from, to), live: db.rates?.live ?? false });
   }
 

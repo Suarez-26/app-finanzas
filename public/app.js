@@ -1,6 +1,12 @@
-// Interfaz de la app de finanzas (sin dependencias).
+// Interfaz de Bolsillo. JavaScript sin framework; las librerías viven en /vendor.
 import { PLAN_PERIODS, periodBounds, limitOccurrence } from './plan-periods.js';
+import { ICONS } from './vendor/icons.js';
+import './vendor/number-flow/index.mjs';
+import autoAnimate from './vendor/auto-animate.js';
+import { T } from './texts.js';
+import { notify, askConfirm, showCopySheet, watchConnection, motion, stagger, riseSheet, reducedMotion } from './feedback.js';
 const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const pad = (n) => String(n).padStart(2, '0');
 const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -37,62 +43,10 @@ const ui = {
   captureText: '',
 };
 
-// Íconos de línea propios (trazo de 24 px). Se ven igual en todos los teléfonos.
+// Íconos de Lucide con trazo uniforme (ver scripts/vendor.mjs).
 const svg = (d, cls = 'i') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
-const UI = {
-  home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"/>',
-  list: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h8M8 17h5"/>',
-  plan: '<path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/>',
-  chat: '<path d="M4 5h16v11H9l-5 4z"/>',
-  users: '<circle cx="9" cy="8.5" r="3"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0"/><circle cx="16.5" cy="9.5" r="2.2"/><path d="M16.5 14a4.5 4.5 0 0 1 4 4.5"/>',
-  settings: '<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>',
-  plus: '<path d="M12 5v14M5 12h14"/>',
-  mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
-  close: '<path d="M6 6l12 12M18 6 6 18"/>',
-  chev: '<path d="m6 9 6 6 6-6"/>',
-  back: '<path d="m15 5-7 7 7 7"/>',
-  next: '<path d="m9 5 7 7-7 7"/>',
-  trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/>',
-  pause: '<path d="M8 5v14M16 5v14"/>',
-  play: '<path d="M7 4.5v15l12-7.5z"/>',
-  link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
-  receipt: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>',
-  check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
-  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
-  logout: '<path d="M10 4H5v16h5M14 8l4 4-4 4M18 12H9"/>',
-  repeat: '<path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>',
-  wallet: '<rect x="3" y="6" width="18" height="13" rx="2.5"/><path d="M3 10h18M16 14h2"/>',
-  bank: '<path d="M3 9 12 4l9 5z"/><path d="M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 20h18"/>',
-  card: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 10h18M7 15h4"/>',
-  eye: '<path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
-  eyeOff: '<path d="M3 3l18 18"/><path d="M10.6 10.6a2.5 2.5 0 0 0 3.5 3.5"/><path d="M6.7 6.7C4.2 8.3 2 12 2 12s3.5 6.5 10 6.5c1.8 0 3.4-.4 4.8-1"/><path d="M19.8 16.5C21.2 14.7 22 12 22 12s-3.5-6.5-10-6.5c-.8 0-1.6.1-2.3.2"/>',
-  pencil: '<path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
-  note: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/>',
-  spark: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/>',
-  send: '<path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/>',
-  trendSpark: '<path d="M3 17l5.5-5.5 4 4L20 8"/><circle cx="20" cy="8" r="2" fill="currentColor" stroke="none"/>',
-  trendUp: '<path d="m3 17 6-6 4 4 7-8m-6 0h6v6"/>',
-  trendDown: '<path d="m3 7 6 6 4-4 7 8m-6 0h6v-6"/>',
-  calendar: '<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-13 5h2m4 0h2"/>',
-  search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
-  tag: '<path d="M3 11V4h7l10 10-7 7z"/><circle cx="7" cy="8" r="1"/>',
-  sliders: '<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.5" fill="var(--surface)"/><circle cx="15" cy="17" r="2.5" fill="var(--surface)"/>',
-  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5h4"/>',
-  target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="m12 12 8-8m-4 0h4v4"/>',
-  shield: '<path d="M12 3 5 6v5a10 10 0 0 0 7 10 10 10 0 0 0 7-10V6zM12 8v4m0 4h.01"/>',
-  analytics: '<path d="M21 12A9 9 0 1 1 12 3v9z"/><path d="M21.2 9A9 9 0 0 0 15 2.8V9z"/>',
-};
-const ico = (name) => svg(UI[name]);
-const UI_SOLID = {
-  home: '<path fill="currentColor" stroke="none" fill-rule="evenodd" clip-rule="evenodd" d="M12 2.4 2.6 10a1 1 0 0 0 .6 1.8H4v8.2A1.8 1.8 0 0 0 5.8 21.8H9.5v-5.5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v5.5h3.7a1.8 1.8 0 0 0 1.8-1.8V11.8h.8a1 1 0 0 0 .6-1.8L12 2.4z"/>',
-  list: '<path fill="currentColor" stroke="none" fill-rule="evenodd" clip-rule="evenodd" d="M6.5 3A3.5 3.5 0 0 0 3 6.5v11A3.5 3.5 0 0 0 6.5 21h11a3.5 3.5 0 0 0 3.5-3.5v-11A3.5 3.5 0 0 0 17.5 3h-11zM7 8.5a1 1 0 0 1 1-1h8a1 1 0 1 1 0 2H8a1 1 0 0 1-1-1zm0 4a1 1 0 0 1 1-1h8a1 1 0 1 1 0 2H8a1 1 0 0 1-1-1zm1 3a1 1 0 1 0 0 2h5a1 1 0 1 0 0-2H8z"/>',
-  analytics: '<path fill="currentColor" stroke="none" d="M11 3.05A9 9 0 1 0 20.95 13H11V3.05z"/><path fill="currentColor" stroke="none" d="M13 2.05V11h8.95A9 9 0 0 0 13 2.05z" opacity=".85"/>',
-  plan: '<rect x="3" y="10" width="4.5" height="10" rx="1.5" fill="currentColor" stroke="none"/><rect x="9.75" y="4" width="4.5" height="16" rx="1.5" fill="currentColor" stroke="none"/><rect x="16.5" y="13" width="4.5" height="7" rx="1.5" fill="currentColor" stroke="none"/>',
-  chat: '<path fill="currentColor" stroke="none" d="M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9.4L4.2 21.2A.7.7 0 0 1 3 20.7V6a2 2 0 0 1 2-2z"/>',
-  users: '<circle cx="9" cy="8.5" r="3.2" fill="currentColor" stroke="none"/><path fill="currentColor" stroke="none" d="M3 19.5a6 6 0 0 1 12 0v.5H3v-.5z"/><circle cx="16.8" cy="9.5" r="2.4" fill="currentColor" stroke="none"/><path fill="currentColor" stroke="none" d="M16.2 14a5 5 0 0 1 4.8 5v1h-4.5v-.5a7.3 7.3 0 0 0-1.4-4.3c.3-.8.7-1.2 1.1-1.2z"/>',
-  settings: '<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2.6" fill="currentColor"/><circle cx="8" cy="17" r="2.6" fill="currentColor"/>',
-};
-const navIco = (name, active) => svg(active && UI_SOLID[name] ? UI_SOLID[name] : UI[name]);
+const UI = ICONS;
+const ico = (name) => svg(UI[name] || '');
 
 const ACCOUNT_TYPES = {
   efectivo: ['Efectivo', '#16a34a', 'wallet'],
@@ -108,28 +62,28 @@ const accountIcon = (type, size = 'sm') => {
   return `<span class="cat ${size}" style="--cat:${color}" aria-hidden="true">${ico(icon)}</span>`;
 };
 
-// Cada categoría tiene su ícono y su color.
+// Cada categoría tiene su ícono y su color (los colores solo refuerzan el nombre, nunca lo reemplazan).
 const CATS = {
-  Comida: ['#f97316', '<path d="M7 3v18M4 3v5a3 3 0 0 0 6 0V3"/><path d="M17 21V3c-2 2-3 4.5-3 8h3"/>'],
-  Mercado: ['#16a34a', '<circle cx="9" cy="20" r="1.4"/><circle cx="17" cy="20" r="1.4"/><path d="M3 4h2.5l2.2 11h10.3L20 7.5H6.6"/>'],
-  Transporte: ['#2563eb', '<path d="M4 17v-5l2.2-5.5h11.6L20 12v5"/><path d="M4 12h16"/><circle cx="7.5" cy="17" r="1.8"/><circle cx="16.5" cy="17" r="1.8"/>'],
-  Vivienda: ['#7c3aed', '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M10 21v-6h4v6"/>'],
-  Servicios: ['#ca8a04', '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>'],
-  Salud: ['#e11d48', '<path d="M12 21s-8-5-8-11a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 10c0 6-8 11-8 11z"/>'],
-  Entretenimiento: ['#c026d3', '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9 5 3-5 3z"/>'],
-  Compras: ['#db2777', '<path d="M5 8h14l-1 13H6z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/>'],
-  Educación: ['#0891b2', '<path d="M12 6v14M12 6c-2-1.5-5-2-8-2v14c3 0 6 .5 8 2 2-1.5 5-2 8-2V4c-3 0-6 .5-8 2z"/>'],
-  Viajes: ['#0d9488', '<path d="M21 3 3 10.5l7 2.5 2.5 7z"/><path d="m10 13 4-4"/>'],
-  Mascotas: ['#a16207', '<circle cx="7" cy="9" r="1.8"/><circle cx="12" cy="6.5" r="1.8"/><circle cx="17" cy="9" r="1.8"/><path d="M12 12c-3 0-5 2.5-5 5 0 1.5 1.2 2.3 2.5 2 1-.3 1.6-.6 2.5-.6s1.5.3 2.5.6c1.3.3 2.5-.5 2.5-2 0-2.5-2-5-5-5z"/>'],
-  Regalos: ['#dc2626', '<rect x="4" y="9" width="16" height="12" rx="1.5"/><path d="M3 9h18M12 9v12M12 9c-1.5-4-6-4-5-1 .5 1.2 3 1 5 1zm0 0c1.5-4 6-4 5-1-.5 1.2-3 1-5 1z"/>'],
-  Finanzas: ['#4f46e5', '<path d="M3 9 12 3l9 6z"/><path d="M5 9v9M9.5 9v9M14.5 9v9M19 9v9M3 21h18"/>'],
-  Otros: ['#64748b', '<path d="M3.5 7.5 12 3l8.5 4.5v9L12 21l-8.5-4.5z"/><path d="M3.5 7.5 12 12l8.5-4.5M12 12v9"/>'],
-  Salario: ['#059669', '<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M3 13h18"/>'],
-  Freelance: ['#0891b2', '<rect x="5" y="5" width="14" height="10" rx="1.5"/><path d="M2.5 19h19"/>'],
-  Ventas: ['#ea580c', '<path d="M3 12V4h8l10 10-8 8z"/><circle cx="7.5" cy="8.5" r="1.3"/>'],
-  Inversiones: ['#16a34a', '<path d="m3 17 6-6 4 4 8-8"/><path d="M15 7h6v6"/>'],
-  Reembolsos: ['#7c3aed', '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>'],
-  'Otros ingresos': ['#059669', '<circle cx="12" cy="12" r="9"/><path d="M14.5 9.5c-.5-1-1.5-1.5-2.5-1.5-1.5 0-2.7.8-2.7 2s1 1.8 2.7 2 2.7.8 2.7 2-1.2 2-2.7 2c-1 0-2-.5-2.5-1.5M12 6v2M12 16v2"/>'],
+  Comida: ['#ea580c', UI.utensils],
+  Mercado: ['#16a34a', UI.cart],
+  Transporte: ['#2563eb', UI.car],
+  Vivienda: ['#7c3aed', UI.home],
+  Servicios: ['#ca8a04', UI.bolt],
+  Salud: ['#e11d48', UI.health],
+  Entretenimiento: ['#c026d3', UI.movie],
+  Compras: ['#db2777', UI.bag],
+  Educación: ['#0891b2', UI.book],
+  Viajes: ['#0d9488', UI.plane],
+  Mascotas: ['#a16207', UI.paw],
+  Regalos: ['#dc2626', UI.gift],
+  Finanzas: ['#4f46e5', UI.bank],
+  Otros: ['#64748b', UI.box],
+  Salario: ['#0f766e', UI.briefcase],
+  Freelance: ['#0891b2', UI.laptop],
+  Ventas: ['#ea580c', UI.tag],
+  Inversiones: ['#16a34a', UI.trendUp],
+  Reembolsos: ['#7c3aed', UI.undo],
+  'Otros ingresos': ['#0f766e', UI.dollar],
 };
 const categoryIcons = { ...Object.fromEntries(Object.entries(CATS).map(([name, [, path]]) => [name, path])),
   Etiqueta: UI.tag, Billetera: UI.wallet, Tarjeta: UI.card, Calendario: UI.calendar, Recibo: UI.receipt,
@@ -152,16 +106,16 @@ const avatar = (name, i) => `<span class="avatar" style="--cat:${PEOPLE[i % PEOP
 
 const SOURCES = { whatsapp: 'WhatsApp', notificacion: 'Notificación', atajo: 'Atajo', csv: 'CSV', recurrente: 'Recurrente', chat: 'Chat' };
 const FREQ = { daily: 'Diario', weekly: 'Semanal', monthly: 'Mensual', yearly: 'Anual' };
-// [vista, ícono, nombre, solo en escritorio]
+// Cinco destinos, con Registrar al centro. [vista, ícono, nombre, acción]
 const NAV = [
   ['inicio', 'home', 'Inicio'],
   ['movimientos', 'list', 'Movimientos'],
-  ['resumen', 'analytics', 'Resumen'],
+  ['registrar', 'plus', 'Registrar', 'capture'],
   ['plan', 'plan', 'Plan'],
-  ['asistente', 'chat', 'Asistente'],
-  ['listas', 'users', 'Listas', true],
-  ['ajustes', 'settings', 'Ajustes', true],
+  ['mas', 'more', 'Más'],
 ];
+// Vistas que viven dentro de «Más» y la mantienen marcada en la barra
+const MORE_VIEWS = new Set(['mas', 'listas', 'ajustes', 'asistente']);
 
 // ---------- Utilidades ----------
 
@@ -174,6 +128,8 @@ const monthLabel = (ym) => { const [y, m] = ym.split('-').map(Number); return ne
 const shiftMonth = (ym, n) => { const [y, m] = ym.split('-').map(Number); const d = new Date(y, m - 1 + n, 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
 const dayLabel = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString('es', { weekday: 'short', day: 'numeric', month: 'short', year: y === new Date().getFullYear() ? undefined : 'numeric' }); };
 const fullDateLabel = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString('es', { day: 'numeric', month: 'long', year: 'numeric' }); };
+/** Fecha sin el año cuando es el año en curso: «15 de noviembre». */
+const niceDate = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString('es', { day: 'numeric', month: 'long', year: y === new Date().getFullYear() ? undefined : 'numeric' }); };
 const sum = (a, f = (t) => t.amountBase) => a.reduce((s, t) => s + f(t), 0);
 
 async function api(path, opts = {}) {
@@ -182,13 +138,18 @@ async function api(path, opts = {}) {
     if (typeof opts.body === 'string') { init.body = opts.body; init.headers['Content-Type'] = 'text/plain'; }
     else { init.body = JSON.stringify(opts.body); init.headers['Content-Type'] = 'application/json'; }
   }
-  const r = await fetch(path, init);
-  if (r.ok && !r.headers.get('content-type')?.includes('application/json')) {
-    throw new Error('El servidor todavía no está listo. Intenta de nuevo en unos segundos.');
+  let r;
+  try {
+    r = await fetch(path, init);
+  } catch {
+    const error = new Error(navigator.onLine ? T.generic : T.offline);
+    error.status = 0;
+    throw error;
   }
+  if (r.ok && !r.headers.get('content-type')?.includes('application/json')) throw new Error(T.serverStarting);
   const data = await r.json().catch(() => ({}));
   if (!r.ok) {
-    const error = new Error(data.error || `Error ${r.status}`);
+    const error = new Error(data.error || T.generic);
     error.status = r.status;
     if (r.status === 401 && !path.startsWith('/api/session/')) showLogin();
     throw error;
@@ -196,17 +157,53 @@ async function api(path, opts = {}) {
   return data;
 }
 
-let toastTimer;
-function toast(msg) {
-  const el = $('#toast');
-  el.textContent = msg;
-  el.classList.add('show');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), 3200);
+/** Aviso de éxito por defecto; los errores y advertencias se piden con su tipo. */
+const toast = (msg, options) => notify(msg, options);
+
+/** Texto para la persona: los errores de programación no se muestran tal cual; quedan en la consola. */
+function userMessage(e) {
+  const bug = e instanceof TypeError || e instanceof RangeError || e instanceof ReferenceError || e instanceof SyntaxError;
+  if (bug) console.error(e);
+  return bug || !e?.message ? T.generic : e.message;
 }
 
+/** Ejecuta una acción y, si falla, explica qué pasó y ofrece reintentar cuando tiene sentido. */
 async function run(fn) {
-  try { await fn(); } catch (e) { toast(e.message || 'Algo salió mal'); }
+  try { await fn(); } catch (e) {
+    if (e?.status === 401) return;
+    const retry = e?.status === 0 || e?.status >= 500;
+    // Los errores de programación no se muestran tal cual: se explica qué hacer y se dejan en la consola
+    notify(userMessage(e), { type: 'error', action: retry ? { label: T.retry, run: fn } : undefined });
+  }
+}
+
+// Cifras animadas con NumberFlow: cada cifra recuerda su último valor y gira hasta el nuevo cuando cambia.
+const flowMemory = new Map();
+function flow(value, { key, currency = base(), sign = '', cls = '' } = {}) {
+  const text = `${sign}${safeMoney(sign ? Math.abs(value) : value, currency)}`;
+  return `<number-flow class="num ${cls}" data-flow="${esc(key)}" data-value="${value}" data-currency="${esc(currency)}"
+    data-sign="${esc(sign)}" aria-label="${esc(text)}">${esc(text)}</number-flow>`;
+}
+function hydrateFlows(root) {
+  root.querySelectorAll('number-flow[data-flow]').forEach((el) => {
+    const value = Number(el.dataset.value);
+    const currency = el.dataset.currency;
+    el.locales = 'es-CO';
+    el.format = { style: 'currency', currency, maximumFractionDigits: ZERO_DECIMAL.has(currency) ? 0 : 2 };
+    if (el.dataset.sign) el.numberPrefix = el.dataset.sign;
+    el.respectMotionPreference = true;
+    el.spinTiming = { duration: 600, easing: 'cubic-bezier(.2,.8,.2,1)' };
+    el.transformTiming = { duration: 600, easing: 'cubic-bezier(.2,.8,.2,1)' };
+    const shown = el.dataset.sign ? Math.abs(value) : value;
+    const key = el.dataset.flow;
+    const previous = flowMemory.get(key);
+    if (previous !== undefined && previous !== shown) {
+      el.animated = false;
+      el.update(previous);
+      requestAnimationFrame(() => { el.animated = true; el.update(shown); });
+    } else el.update(shown);
+    flowMemory.set(key, shown);
+  });
 }
 
 const brandHtml = () => `<div class="brand"><img src="/bolsillo-logo-192.png" alt=""><span>Bols<span class="brand-i">ı</span>llo</span></div>`;
@@ -215,15 +212,18 @@ function showLogin() {
   S = null;
   ui.list = null;
   $('#nav').innerHTML = '';
+  document.body.classList.add('logged-out');
   [...document.querySelectorAll('dialog[open]')].reverse().forEach((dialog) => dialog.close());
   $('#main').innerHTML = `<div class="login">${brandHtml()}
-    <section class="card"><h2>Inicia sesión</h2>
-    <p class="small muted">La app recordará tu sesión en este dispositivo.</p>
-    <form class="stack" id="login-form">
-    <label>Correo electrónico<input name="email" type="email" required autocomplete="username"></label>
+    <section class="card login-card"><h1>Hola de nuevo</h1>
+    <p class="muted">Entra para ver tus cuentas. Bolsillo recordará tu sesión en este dispositivo.</p>
+    <form class="stack" id="login-form" novalidate>
+    <label>Correo electrónico<input name="email" type="email" required autocomplete="username" inputmode="email"></label>
     <label>Contraseña<input name="password" type="password" required autocomplete="current-password"></label>
-    <button class="btn primary">Entrar</button><p role="alert" id="login-error"></p>
+    <p class="field-error" id="login-error" role="alert" hidden></p>
+    <button class="btn primary block">Entrar</button>
     </form></section></div>`;
+  motion($('.login'), { opacity: [0, 1], y: [12, 0] }, { duration: 0.26 });
 }
 
 async function reload() {
@@ -284,15 +284,56 @@ function syncGroupedAmount(input) {
   const amount = amountNumber(input.value);
   const tooPrecise = input.hasAttribute('data-two-decimals') && (input.value.split(',')[1]?.length || 0) > 2;
   const valid = Number.isFinite(amount) && amount > 0;
-  input.setCustomValidity(!input.value ? '' : tooPrecise ? 'Usa hasta dos decimales.' : valid ? '' : 'Escribe un monto mayor que cero.');
+  input.setCustomValidity(!input.value ? '' : tooPrecise ? T.amountDecimals : valid ? '' : T.amountMissing);
+  showFieldError(input, input.validationMessage && input.dataset.touched ? input.validationMessage : '');
+}
+
+/** Muestra el error junto al campo, con ícono, en lugar de arriba del formulario. */
+function showFieldError(input, message) {
+  const id = `${input.id || input.name}-error`;
+  let box = input.form?.querySelector(`[data-error-for="${input.name}"]`);
+  if (!box && message) {
+    box = document.createElement('p');
+    box.className = 'field-error';
+    box.id = id;
+    box.dataset.errorFor = input.name;
+    box.setAttribute('role', 'alert');
+    (input.closest('.tx-form-main, .plan-amount-field, label') || input).after(box);
+  }
+  if (!box) return;
+  box.innerHTML = message ? `${ico('error')}<span>${esc(message)}</span>` : '';
+  box.hidden = !message;
+  if (message) input.setAttribute('aria-describedby', box.id); else input.removeAttribute('aria-describedby');
+  input.toggleAttribute('aria-invalid', Boolean(message));
 }
 
 // ---------- Componentes ----------
 
-/** Encabezado de cada pantalla. En el teléfono incluye el botón que abre Listas y Ajustes. */
-function head(title, { extra = '', sub = '', cls = '' } = {}) {
-  return `<div class="head ${cls}"><div>${sub ? `<div class="head-sub">${esc(sub)}</div>` : ''}<h1>${esc(title)}</h1></div>
-    <div class="row">${extra}<button class="btn icon more" data-action="more" aria-label="Listas, ajustes y más">${ico('user')}</button></div></div>`;
+/** Encabezado de cada pantalla: título grande arriba y acciones de la pantalla a la derecha. */
+function head(title, { extra = '', sub = '', cls = '', back = '' } = {}) {
+  return `<header class="head ${cls}">
+    ${back ? `<button type="button" class="btn icon circle-btn" data-action="${back}" aria-label="Volver">${ico('back')}</button>` : ''}
+    <div class="head-titles">${sub ? `<p class="head-sub">${esc(sub)}</p>` : ''}<h1>${esc(title)}</h1></div>
+    ${extra ? `<div class="head-actions">${extra}</div>` : ''}</header>`;
+}
+
+/** Estado vacío con una acción concreta. */
+function emptyState({ title, body, action }, { icon = 'inbox', actionName = '', data = '' } = {}) {
+  return `<div class="empty-state">
+    <span class="empty-icon" aria-hidden="true">${ico(icon)}</span>
+    <h2>${esc(title)}</h2><p>${esc(body)}</p>
+    ${action && actionName ? `<button type="button" class="btn primary" data-action="${actionName}" ${data}>${esc(action)}</button>` : ''}
+  </div>`;
+}
+
+/** Chip de estado: siempre lleva su palabra; el color solo la refuerza. */
+const statusChip = (label, tone = 'neutral', icon = '') => `<span class="status-chip ${tone}">${icon ? ico(icon) : ''}${esc(label)}</span>`;
+
+/** Barra de uso: azul hasta el 80 %, ámbar después y roja al pasarse. */
+function usageBar(pct, label, { goal = false } = {}) {
+  const tone = goal ? (pct >= 100 ? 'good' : '') : pct > 100 ? 'bad' : pct >= 80 ? 'warn' : '';
+  return `<div class="usage ${tone}" role="progressbar" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="100"
+    aria-valuenow="${Math.min(100, Math.max(0, Math.round(pct)))}" aria-valuetext="${Math.round(pct)} %"><span style="--pct:${Math.min(100, Math.max(0, pct))}%"></span></div>`;
 }
 
 function safeMoney(n, cur) {
@@ -300,16 +341,16 @@ function safeMoney(n, cur) {
 }
 
 function txRow(t) {
-  const meta = [esc(t.category)];
   const acc = accountById(t.accountId);
-  if (acc) meta.push(`<span class="chip">${esc(acc.name)}</span>`);
-  if (SOURCES[t.source]) meta.push(`<span class="chip">${SOURCES[t.source]}</span>`);
-  t.tags.forEach((g) => meta.push(`<span class="chip">#${esc(g)}</span>`));
-  const foreign = t.currency !== base() ? `<div class="meta num">${safeMoney(t.amount, t.currency)}</div>` : '';
-  return `<button class="tx" data-action="detail" data-id="${esc(t.id)}">
+  const meta = [esc(t.category), acc ? esc(acc.name) : ''].filter(Boolean).join(' · ');
+  const chips = [SOURCES[t.source] ? `<span class="chip">${SOURCES[t.source]}</span>` : '',
+    ...t.tags.map((g) => `<span class="chip">#${esc(g)}</span>`)].join('');
+  const foreign = t.currency !== base() ? `<span class="tx-sub num">${safeMoney(t.amount, t.currency)}</span>` : '';
+  const income = t.type === 'income';
+  return `<button class="tx" data-action="detail" data-id="${esc(t.id)}" data-swipe="tx">
     ${catIcon(t.category, '', t.type)}
-    <span class="grow"><div class="title">${esc(t.description)}</div><div class="meta">${meta.join(' · ')}</div></span>
-    <span style="text-align:right"><div class="amount num ${t.type === 'income' ? 'pos' : ''}">${t.type === 'income' ? '+' : '−'}${money(t.amountBase)}</div>${foreign}</span>
+    <span class="grow"><span class="title">${esc(t.description)}</span><span class="meta">${meta}${chips ? `<span class="chips-inline">${chips}</span>` : ''}</span></span>
+    <span class="tx-amounts"><span class="amount num ${income ? 'pos' : 'out'}">${income ? '+' : '−'} ${money(t.amountBase)}</span>${foreign}</span>
   </button>`;
 }
 
@@ -317,7 +358,7 @@ function viewTxDetail(t) {
   const [catColor, catPath] = categoryLook(t.category, t.type);
   const acc = accountById(t.accountId);
   const isIncome = t.type === 'income';
-  const sign = isIncome ? '+' : '−';
+  const sign = isIncome ? '+ ' : '− ';
   const amountText = ui.hideDetailAmount ? `${sign}$ •••••` : `${sign}${safeMoney(t.amount, t.currency)}`;
   const foreign = !ui.hideDetailAmount && t.currency !== base() ? `<div class="tx-ticket-sub num">${money(t.amountBase)}</div>` : '';
   const isAi = t.source === 'chat';
@@ -331,6 +372,7 @@ function viewTxDetail(t) {
       <div class="detail-head-r">
         <button type="button" class="btn circle-btn" data-action="detail-hide" aria-label="${ui.hideDetailAmount ? 'Mostrar monto' : 'Ocultar monto'}" aria-pressed="${ui.hideDetailAmount}">${ico(ui.hideDetailAmount ? 'eyeOff' : 'eye')}</button>
         <button type="button" class="btn circle-btn" data-action="edit" data-id="${esc(t.id)}" aria-label="Editar movimiento">${ico('pencil')}</button>
+        <button type="button" class="btn circle-btn danger" data-action="tx-del" data-id="${esc(t.id)}" aria-label="Eliminar movimiento">${ico('trash')}</button>
       </div>
     </header>
     <article class="tx-ticket">
@@ -341,7 +383,7 @@ function viewTxDetail(t) {
           <div class="tx-ticket-kind ${isIncome ? 'pos' : 'neg'}">${isIncome ? 'INGRESO' : 'GASTO'}</div>
         </div>
         <div class="tx-ticket-amount-col">
-          <div class="tx-ticket-amount num ${isIncome ? 'pos' : ''}">${esc(amountText)}</div>
+          <div class="tx-ticket-amount num ${isIncome ? 'pos' : 'out'}">${esc(amountText)}</div>
           ${foreign}
         </div>
       </div>
@@ -368,73 +410,106 @@ function viewTxDetail(t) {
 
 function meter(cat, used, limit) {
   const pct = limit ? (used / limit) * 100 : 0;
-  const cls = pct > 100 ? 'over' : pct >= 80 ? 'warn' : '';
-  const left = pct > 100 ? `excedido por ${money(used - limit)}` : `quedan ${money(limit - used)}`;
-  const status = pct > 100 ? 'Límite superado' : pct >= 80 ? 'Cerca del límite' : '';
-  return `<div class="meter ${cls}">
-    <div class="budget-summary"><span class="budget-name">${catIcon(cat, 'sm')}${esc(cat)}</span><span class="budget-amount small muted">${money(used)} de ${money(limit)} · ${left}</span></div>
-    <div class="bar" role="img" aria-label="${Math.round(pct)}% del presupuesto de ${esc(cat)}"><span style="width:${Math.min(100, pct)}%"></span></div>
-    ${status ? `<div class="status">${status}</div>` : ''}
+  const left = pct > 100 ? `Te pasaste por ${money(used - limit)}` : `Te quedan ${money(limit - used)}`;
+  const chip = pct > 100 ? statusChip('Límite superado', 'bad', 'error') : pct >= 80 ? statusChip('Cerca del límite', 'warn', 'warning') : '';
+  return `<div class="meter">
+    <div class="budget-summary"><span class="budget-name">${catIcon(cat, 'sm')}${esc(cat)}</span>${chip}</div>
+    ${usageBar(pct, `${Math.round(pct)} % del límite de ${cat}`)}
+    <div class="budget-amount small muted"><span class="num">${money(used)} de ${money(limit)}</span><span>${left}</span></div>
   </div>`;
 }
 
-function niceMax(v) {
-  if (v <= 0) return 1;
-  const p = 10 ** Math.floor(Math.log10(v));
-  return [1, 2, 2.5, 5, 10].map((k) => k * p).find((x) => x >= v);
-}
-
-/** Barras agrupadas ingresos/gastos de los últimos 6 meses, sobre un único eje. */
-function trendChart() {
+/** Datos de ingresos y gastos de los últimos seis meses. */
+function trendData() {
   const currentMonth = today().slice(0, 7);
-  const months = Array.from({ length: 6 }, (_, i) => shiftMonth(currentMonth, i - 5));
-  const data = months.map((ym) => {
+  return Array.from({ length: 6 }, (_, i) => shiftMonth(currentMonth, i - 5)).map((ym) => {
     const tx = S.transactions.filter((t) => t.date.startsWith(ym));
     return { ym, inc: sum(tx.filter((t) => t.type === 'income')), exp: sum(tx.filter((t) => t.type === 'expense')) };
   });
-  if (!data.some((d) => d.inc || d.exp)) return '<p class="empty">Aún no hay datos para graficar.</p>';
-  const W = 640, H = 230, L = 46, R = 6, T = 10, B = 26;
-  const max = niceMax(Math.max(...data.flatMap((d) => [d.inc, d.exp])));
-  const y = (v) => T + (H - T - B) * (1 - v / max);
-  const gw = (W - L - R) / data.length;
-  const bw = Math.min(26, gw * 0.3);
-  const bar = (x, v, cls) => {
-    if (v <= 0) return '';
-    const top = y(v), bot = y(0), r = Math.min(4, (bot - top) / 2, bw / 2);
-    return `<path class="${cls}" d="M${x},${bot}V${top + r}Q${x},${top} ${x + r},${top}H${x + bw - r}Q${x + bw},${top} ${x + bw},${top + r}V${bot}Z"/>`;
-  };
-  let g = '';
-  for (let i = 0; i <= 4; i++) {
-    const v = (max / 4) * i;
-    g += `<line class="${i ? 'gridline' : 'baseline'}" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${compact(v)}</text>`;
-  }
-  ui.tips = [];
-  data.forEach((d, i) => {
-    const cx = L + gw * i + gw / 2;
-    g += bar(cx - bw - 1, d.inc, 's1') + bar(cx + 1, d.exp, 's2');
-    g += `<text x="${cx}" y="${H - 8}" text-anchor="middle">${monthLabel(d.ym).slice(0, 3)}</text>`;
-    ui.tips.push(`${monthLabel(d.ym)}\nIngresos  ${money(d.inc)}\nGastos    ${money(d.exp)}\nBalance   ${money(d.inc - d.exp)}`);
-    g += `<rect class="hit" data-tip="${i}" x="${L + gw * i}" y="${T}" width="${gw}" height="${H - T - B}" rx="6"/>`;
+}
+
+/** Gráfico de tendencia con Chart.js. La tabla oculta da los mismos datos al lector de pantalla. */
+function trendChart() {
+  const data = trendData();
+  if (!data.some((d) => d.inc || d.exp)) return `<p class="empty">${T.empty.chart}</p>`;
+  return `<div class="legend" aria-hidden="true"><span><i class="in"></i>Ingresos</span><span><i class="out"></i>Gastos</span></div>
+    <div class="chart"><canvas id="trend-chart" role="img" aria-label="Ingresos y gastos de los últimos seis meses"></canvas></div>
+    <table class="sr-only"><caption>Ingresos y gastos por mes</caption><thead><tr><th>Mes</th><th>Ingresos</th><th>Gastos</th></tr></thead>
+      <tbody>${data.map((d) => `<tr><th>${esc(monthLabel(d.ym))}</th><td>${money(d.inc)}</td><td>${money(d.exp)}</td></tr>`).join('')}</tbody></table>`;
+}
+
+let chartLoader;
+function loadChart() {
+  if (window.Chart) return Promise.resolve(window.Chart);
+  chartLoader ||= new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = '/vendor/chart.js';
+    script.onload = () => resolve(window.Chart);
+    script.onerror = () => { chartLoader = null; reject(new Error('No pudimos cargar el gráfico.')); };
+    document.head.append(script);
   });
-  return `<div class="legend"><span><i style="background:var(--series-1)"></i>Ingresos</span><span><i style="background:var(--series-2)"></i>Gastos</span></div>
-    <div class="chart"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Ingresos y gastos de los últimos seis meses">${g}</svg></div>`;
+  return chartLoader;
+}
+
+async function drawTrend() {
+  const canvas = $('#trend-chart');
+  if (!canvas) return;
+  let Chart;
+  try { Chart = await loadChart(); } catch { canvas.closest('.chart').innerHTML = `<p class="empty">${T.empty.chart}</p>`; return; }
+  if (!canvas.isConnected) return;
+  Chart.getChart(canvas)?.destroy();
+  const css = getComputedStyle(document.documentElement);
+  const color = (name) => css.getPropertyValue(name).trim();
+  const data = trendData();
+  new Chart(canvas, {
+    type: 'bar',
+    data: {
+      labels: data.map((d) => monthLabel(d.ym).slice(0, 3)),
+      datasets: [
+        { label: 'Ingresos', data: data.map((d) => d.inc), backgroundColor: color('--in'), borderRadius: 6, maxBarThickness: 22 },
+        { label: 'Gastos', data: data.map((d) => d.exp), backgroundColor: color('--out'), borderRadius: 6, maxBarThickness: 22 },
+      ],
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      animation: reducedMotion.matches ? false : { duration: 600, easing: 'easeOutQuart' },
+      interaction: { mode: 'index', intersect: false },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          backgroundColor: color('--ink-surface'), titleColor: color('--on-ink'), bodyColor: color('--on-ink'),
+          padding: 12, cornerRadius: 12, boxPadding: 4, usePointStyle: true,
+          callbacks: {
+            title: (items) => monthLabel(data[items[0].dataIndex].ym),
+            label: (item) => ` ${item.dataset.label}: ${money(item.raw)}`,
+            footer: (items) => `Balance: ${money(data[items[0].dataIndex].inc - data[items[0].dataIndex].exp)}`,
+          },
+        },
+      },
+      scales: {
+        x: { grid: { display: false }, border: { display: false }, ticks: { color: color('--muted'), font: { family: 'Inter', size: 12 } } },
+        y: { beginAtZero: true, border: { display: false }, grid: { color: color('--line') },
+          ticks: { color: color('--muted'), font: { family: 'Inter', size: 11 }, maxTicksLimit: 5, callback: (v) => compact(v) } },
+      },
+    },
+  });
 }
 
 function categoryBars(expenses) {
   const by = {};
   expenses.forEach((t) => { by[t.category] = (by[t.category] || 0) + t.amountBase; });
   let rows = Object.entries(by).sort((a, b) => b[1] - a[1]);
-  if (!rows.length) return '<p class="empty">Sin gastos este mes.</p>';
+  if (!rows.length) return `<p class="empty">${T.empty.categories}</p>`;
   const total = sum(rows, (r) => r[1]);
   if (rows.length > 8) {
     const rest = rows.slice(7);
     rows = [...rows.slice(0, 7), ['Otras categorías', sum(rest, (r) => r[1])]];
   }
   const max = Math.max(...rows.map((r) => r[1]));
-  return `<div class="hbars">${rows.map(([c, v]) => `<button class="hbar" data-action="filter-cat" data-cat="${esc(c)}" title="Ver movimientos de ${esc(c)}">
+  return `<div class="hbars">${rows.map(([c, v]) => `<button class="hbar" data-action="filter-cat" data-cat="${esc(c)}" aria-label="${esc(c)}: ${money(v)}, ${Math.round((v / total) * 100)} %. Ver movimientos">
       <span class="name">${catIcon(c, 'sm')}<span>${esc(c)}</span></span>
-      <span class="track"><span class="fill" style="width:${(v / max) * 100}%"></span></span>
-      <span class="val num">${money(v)} · ${Math.round((v / total) * 100)}%</span>
+      <span class="track"><span class="fill" style="--pct:${(v / max) * 100}%"></span></span>
+      <span class="val num">${money(v)} <small>${Math.round((v / total) * 100)} %</small></span>
     </button>`).join('')}</div>`;
 }
 
@@ -455,7 +530,7 @@ function previewSummary(it) {
     const fromAcc = accountById(it.fromAccountId);
     const toAcc = accountById(it.toAccountId);
     const toLabel = it.toAccountId === '__new__' && it.toAccountName ? `${it.toAccountName} (nuevo bolsillo)` : (toAcc?.name || 'Destino');
-    return `<span class="cat" style="--cat:#2563eb" aria-hidden="true">${ico(toAcc?.type === 'credito' || it.creditAction ? 'card' : 'repeat')}</span>
+    return `<span class="cat" style="--cat:#2563eb" aria-hidden="true">${ico(toAcc?.type === 'credito' || it.creditAction ? 'card' : 'transfer')}</span>
       <span class="grow"><div class="item-title">${esc(it.description || 'Transferencia')}</div><div class="item-meta">${esc(fromAcc?.name || 'Elegir origen')} → ${esc(toLabel)} · ${esc(when)}</div></span>
       <span class="item-amount num">${Number.isFinite(amount) && amount > 0 ? safeMoney(amount, it.currency || fromAcc?.currency || base()) : ''}</span>
       ${svg(UI.chev, 'i chev')}`;
@@ -463,14 +538,16 @@ function previewSummary(it) {
   const acc = accountById(it.creditAction ? it.accountId : it.accountId || S.settings.defaultAccountId);
   return `${catIcon(it.category, '', it.type)}
     <span class="grow"><div class="item-title">${esc(it.description || it.category)}</div><div class="item-meta">${esc(it.category)}${acc ? ` · ${esc(acc.name)}` : it.creditAction ? ' · Elegir tarjeta' : ''} · ${esc(when)}</div></span>
-    <span class="item-amount num ${it.type === 'income' ? 'pos' : ''}">${it.type === 'income' ? '+' : '−'}${Number.isFinite(amount) ? safeMoney(amount, it.currency || base()) : ''}</span>
+    <span class="item-amount num ${it.type === 'income' ? 'pos' : 'out'}">${it.type === 'income' ? '+' : '−'} ${Number.isFinite(amount) ? safeMoney(amount, it.currency || base()) : ''}</span>
     ${svg(UI.chev, 'i chev')}`;
 }
 
 /** Tras guardar compras, avisa si alguna de esas tarjetas quedó por encima de su cupo. */
 function warnOverLimit(accountIds) {
   const card = creditAccounts().find((a) => a.creditStatus?.overLimit > 0 && accountIds.includes(a.id));
-  if (card) toast(`${card.name} supera el cupo por ${safeMoney(card.creditStatus.overLimit, card.currency)}`);
+  if (card) notify(T.overLimit(card.name, safeMoney(card.creditStatus.overLimit, card.currency)), {
+    type: 'warning', action: { label: T.seeCard, run: () => openCreditDetail(accountById(card.id)) },
+  });
 }
 
 /** Nota de una compra con tarjeta; avisa si, sumada a las compras anteriores del mismo mensaje, supera el cupo disponible. */
@@ -481,16 +558,18 @@ function creditPurchaseNote(card, index) {
     .reduce((total, it) => total + (Number(it.amount) || 0), 0);
   const over = status ? Math.round((used - status.available) * 100) / 100 : 0;
   return over > 0
-    ? `<p class="small credit-preview-note credit-over">Supera el cupo disponible de ${esc(card.name)} por <strong>${safeMoney(over, card.currency)}</strong>. Se registrará igual; revisa el monto o la tarjeta.</p>`
-    : '<p class="muted small credit-preview-note">La compra ocupa cupo y se registra como gasto.</p>';
+    ? `<p class="inline-alert warn credit-preview-note">${ico('warning')}<span>Supera el cupo disponible de ${esc(card.name)} por <strong>${safeMoney(over, card.currency)}</strong>. Se registrará igual; revisa el monto o la tarjeta.</span></p>`
+    : `<p class="inline-note credit-preview-note">${ico('card')}<span>La compra ocupa cupo de ${esc(card.name)} y se registra como gasto.</span></p>`;
 }
 
 function previewHtml(open = new Set()) {
   if (!ui.preview) return '';
-  if (!ui.preview.length) return '<p class="muted small" style="margin-top:12px">No encontré movimientos en ese texto. Prueba con algo como «almuerzo 20 mil».</p>';
+  if (!ui.preview.length) return '';
   const n = ui.preview.length;
   return `<div class="preview">
-    <div class="row between"><strong>${n} movimiento${n === 1 ? '' : 's'} detectado${n === 1 ? '' : 's'}</strong><span class="chip">${ui.engine === 'ia' ? 'Analizado con IA' : 'Analizador local'}</span></div>
+    <div class="step-title"><span class="step-dot">2</span><strong>Revisa ${n === 1 ? 'el movimiento' : `los ${n} movimientos`}</strong>
+      <span class="chip">${ui.engine === 'ia' ? `${ico('spark')} Con IA` : 'Analizador local'}</span></div>
+    <div class="preview-list">
     ${ui.preview.map((it, i) => {
       const isTransfer = it.type === 'transfer';
       const payment = it.creditAction === 'payment';
@@ -511,7 +590,7 @@ function previewHtml(open = new Set()) {
             <button type="button" data-action="pv-type" data-i="${i}" data-type="income" aria-pressed="${it.type === 'income'}">Ingreso</button>
             <button type="button" data-action="pv-type" data-i="${i}" data-type="transfer" aria-pressed="${isTransfer}" ${S.accounts.length < 2 && !it.toAccountName ? 'disabled' : ''}>Transferencia</button>
           </div>`}
-          <button type="button" class="btn icon danger" data-action="pv-remove" data-i="${i}" aria-label="Quitar este movimiento">${ico('trash')}</button>
+          <button type="button" class="btn icon danger" data-action="pv-remove" data-i="${i}" aria-label="Quitar «${esc(it.description || 'este movimiento')}» de la lista">${ico('trash')}</button>
         </div>
         <div class="fields">
           <label style="grid-column:span 2">Descripción<input data-f="description" value="${esc(it.description)}"></label>
@@ -529,16 +608,17 @@ function previewHtml(open = new Set()) {
           `}
         </div>
         ${payment || toAcc?.type === 'credito'
-          ? '<p class="muted small credit-preview-note">El abono baja la deuda y resta saldo de la cuenta de origen.</p>'
+          ? `<p class="inline-note credit-preview-note">${ico('card')}<span>El abono baja la deuda y resta saldo de la cuenta de origen.</span></p>`
           : acc?.type === 'credito' ? creditPurchaseNote(acc, i) : isTransfer
-          ? (fromAcc && toLabel ? `<p class="muted small" style="margin-top:8px">Moverá saldo de <strong>${esc(fromAcc.name)}</strong> a <strong>${esc(toLabel)}</strong> sin contarse como gasto ni ingreso.</p>` : '')
-          : (acc ? `<p class="muted small" style="margin-top:8px">Se ${it.type === 'income' ? 'sumará a' : 'descontará de'} <strong>${esc(acc.name)}</strong> al guardar.</p>` : '')}
+          ? (fromAcc && toLabel ? `<p class="inline-note">${ico('transfer')}<span>Moverá saldo de <strong>${esc(fromAcc.name)}</strong> a <strong>${esc(toLabel)}</strong> sin contarse como gasto ni ingreso.</span></p>` : '')
+          : (acc ? `<p class="inline-note">${ico(it.type === 'income' ? 'trendUp' : 'trendDown')}<span>Se ${it.type === 'income' ? 'sumará a' : 'descontará de'} <strong>${esc(acc.name)}</strong> al guardar.</span></p>` : '')}
       </div>
     </details>`;
     }).join('')}
-    <p class="muted small">Toca un movimiento para corregirlo antes de guardar.</p>
+    </div>
+    <p class="muted small preview-hint">Toca cualquier movimiento para corregirlo antes de guardar.</p>
     <p class="form-error preview-error" role="alert"></p>
-    <div class="preview-foot"><button class="btn primary grow" data-action="pv-save">Guardar ${n} movimiento${n === 1 ? '' : 's'}</button><button class="btn" data-action="pv-cancel">Descartar</button></div>
+    <div class="preview-foot"><button class="btn primary grow" data-action="pv-save">${ico('check')} Guardar ${T.plural(n, 'movimiento', 'movimientos')}</button><button class="btn ghost" data-action="pv-cancel">Descartar</button></div>
   </div>`;
 }
 
@@ -553,72 +633,131 @@ function renderPreview(keepOpen = true) {
 function openRegister() {
   $('#dialog').innerHTML = `<header class="sheet-head register-head">
       <h2 id="dialog-title">Registrar</h2>
-      <button type="button" class="btn icon" data-action="close" aria-label="Cerrar registro">${ico('close')}</button>
+      <button type="button" class="btn icon" data-action="close" aria-label="Cerrar">${ico('close')}</button>
     </header>
     <div class="register-options">
       <button type="button" class="register-option register-smart" data-action="capture-smart" autofocus>
         <span class="register-icon">${ico('spark')}</span>
-        <span class="grow"><strong>Registro inteligente</strong><small>Dicta o escribe uno o varios movimientos</small></span>
+        <span class="grow"><strong>Escribe o dicta</strong><small>Uno o varios movimientos en una frase: «almuerzo 20 mil y taxi 12 mil»</small></span>
         ${ico('next')}
       </button>
       <button type="button" class="register-option register-manual expense" data-action="new" data-type="expense">
-        <span class="register-icon">${ico('trendDown')}</span><strong>Gasto</strong><small>Manual</small>
+        <span class="register-icon">${ico('trendDown')}</span><strong>Gasto</strong><small>Paso a paso</small>
       </button>
       <button type="button" class="register-option register-manual income" data-action="new" data-type="income">
-        <span class="register-icon">${ico('trendUp')}</span><strong>Ingreso</strong><small>Manual</small>
+        <span class="register-icon">${ico('trendUp')}</span><strong>Ingreso</strong><small>Paso a paso</small>
       </button>
-      <button type="button" class="btn ghost register-transfer" data-action="transfer-new" ${S.accounts.length < 2 ? 'disabled title="Agrega otra cuenta para transferir"' : ''}>${ico('repeat')} Transferencia entre cuentas</button>
+      <button type="button" class="register-option register-row" data-action="transfer-new" ${S.accounts.length < 2 ? 'disabled aria-describedby="transfer-note"' : ''}>
+        <span class="register-icon">${ico('transfer')}</span><span class="grow"><strong>Transferencia</strong><small id="transfer-note">${S.accounts.length < 2 ? 'Agrega otra cuenta para transferir entre ellas' : 'Mueve dinero entre tus cuentas'}</small></span>${ico('next')}
+      </button>
+      <button type="button" class="register-option register-row" data-action="go" data-view="asistente">
+        <span class="register-icon">${ico('bot')}</span><span class="grow"><strong>Preguntar al Asistente</strong><small>«¿En qué gasté más este mes?»</small></span>${ico('next')}
+      </button>
     </div>`;
   showDialog('register');
+}
+
+/** Pasos del registro inteligente: escribir, revisar y listo. */
+function captureSteps(step) {
+  return `<ol class="steps" aria-label="Pasos">${['Escribe', 'Revisa', 'Listo'].map((label, i) =>
+    `<li class="${i + 1 < step ? 'done' : i + 1 === step ? 'current' : ''}" ${i + 1 === step ? 'aria-current="step"' : ''}><span>${i + 1 < step ? ico('check') : i + 1}</span>${label}</li>`).join('')}</ol>`;
 }
 
 function openCapture() {
   const d = $('#dialog');
   d.innerHTML = `<div class="sheet-head register-subhead">
     <button type="button" class="btn icon" data-action="capture" aria-label="Volver a Registrar">${ico('back')}</button>
-    <h2 id="dialog-title">Registro inteligente</h2>
+    <h2 id="dialog-title">Escribe o dicta</h2>
     <button type="button" class="btn icon" data-action="close" aria-label="Cerrar">${ico('close')}</button></div>
+    <div id="capture-steps">${captureSteps(ui.preview?.length ? 2 : 1)}</div>
     <div class="capture-box">
-      <textarea id="capture" rows="3" placeholder="Ej.: almuerzo 25 mil en Nequi, o pasé 50 mil a bolsillo..." aria-label="Describe tus gastos, ingresos o transferencias"></textarea>
+      <textarea id="capture" rows="3" autofocus placeholder="almuerzo 20 mil con Nequi y taxi 12 mil" aria-label="Describe tus gastos, ingresos o transferencias" aria-describedby="capture-help"></textarea>
       <div class="capture-box-foot">
-        <button type="button" class="btn icon mic-circle" data-action="mic" id="mic" aria-label="Dictar por voz">${ico('mic')}</button>
-        <button type="button" class="btn primary small" data-action="analyze" id="analyze">Analizar</button>
+        <button type="button" class="btn mic-circle" data-action="mic" id="mic" aria-label="Dictar por voz">${ico('mic')}<span>Dictar</span></button>
+        <button type="button" class="btn primary" data-action="analyze" id="analyze">${T.analyze}</button>
       </div>
     </div>
-    <div class="capture-hints">
-      <button type="button" class="capture-hint" data-action="capture-hint" data-text="Almuerzo 20 mil">+ Almuerzo 20 mil</button>
-      <button type="button" class="capture-hint" data-action="capture-hint" data-text="Uber 15 mil">+ Uber 15 mil</button>
-      <button type="button" class="capture-hint" data-action="capture-hint" data-text="Pasé 50 mil a bolsillo de ahorros en Bancolombia">+ Pasé a bolsillo</button>
+    <p class="field-error" id="capture-error" role="alert" hidden></p>
+    <div class="capture-hints" id="capture-help"><span class="small muted">Prueba:</span>
+      <button type="button" class="capture-hint" data-action="capture-hint" data-text="ayer 25 mil en mercado">ayer 25 mil en mercado</button>
+      <button type="button" class="capture-hint" data-action="capture-hint" data-text="uber 15 mil">uber 15 mil</button>
+      <button type="button" class="capture-hint" data-action="capture-hint" data-text="pasé 50 mil a bolsillo de ahorros">pasé 50 mil a ahorros</button>
     </div>
     <div id="preview">${previewHtml()}</div>`;
   $('#capture').value = ui.captureText;
   showDialog('capture');
 }
 
-function openMore() {
-  const item = (view, icon, label) => `<button type="button" data-action="go" data-view="${view}"><span class="cat" style="--cat:#2563eb">${ico(icon)}</span>${label}</button>`;
-  $('#dialog').innerHTML = `<div class="sheet-head"><h2 id="dialog-title">Más</h2><button type="button" class="btn icon" data-action="close" aria-label="Cerrar">${ico('close')}</button></div>
-    <div class="menu-list">
-      ${item('listas', 'users', 'Listas compartidas')}
-      ${item('ajustes', 'settings', 'Ajustes')}
-      ${S.cloud ? `<button type="button" data-action="logout"><span class="cat" style="--cat:#64748b">${ico('logout')}</span>Cerrar sesión</button>` : ''}
-    </div>`;
-  showDialog();
+function setCaptureError(message) {
+  const box = $('#capture-error');
+  if (!box) return;
+  box.innerHTML = message ? `${ico('error')}<span>${esc(message)}</span>` : '';
+  box.hidden = !message;
+  $('#capture')?.toggleAttribute('aria-invalid', Boolean(message));
 }
 
-const widgetBox = (title, body, extra = '', cls = 'half') => `<div class="widget ${cls}">
+/** Paso 3: confirma lo guardado, muestra cómo cambió cada saldo y permite deshacer. */
+function showCaptureDone(saved, before) {
+  const ids = [...new Set(saved.flatMap((item) => [item.accountId, item.fromAccountId, item.toAccountId]).filter(Boolean))];
+  const rows = ids.map((id) => {
+    const acc = accountById(id);
+    if (!acc || !before.has(id)) return '';
+    const credit = acc.type === 'credito';
+    const now = credit ? acc.creditStatus?.available ?? 0 : acc.balance;
+    const key = `done:${id}`;
+    flowMemory.set(key, before.get(id));
+    return `<li>${accountIcon(acc.type)}<span class="grow"><strong>${esc(acc.name)}</strong><small>${credit ? 'Cupo disponible' : 'Saldo'}</small></span>
+      <span class="done-change"><s class="num">${safeMoney(before.get(id), acc.currency)}</s>${ico('arrow')}${flow(now, { key, currency: acc.currency })}</span></li>`;
+  }).join('');
+  ui.lastSaved = saved;
+  $('#capture-steps').innerHTML = captureSteps(3);
+  $('.capture-box').hidden = true;
+  $('#capture-help').hidden = true;
+  setCaptureError('');
+  $('#preview').innerHTML = `<div class="done" role="status">
+    <span class="done-icon" aria-hidden="true">${ico('check')}</span>
+    <h3>${esc(T.saved(saved.length))}</h3>
+    ${rows ? `<ul class="done-balances">${rows}</ul>` : ''}
+    <div class="done-actions">
+      <button type="button" class="btn ghost" data-action="capture-undo">${ico('undo')} ${T.undo}</button>
+      <button type="button" class="btn" data-action="capture-again">Registrar otro</button>
+      <button type="button" class="btn primary" data-action="close">Listo</button>
+    </div>
+  </div>`;
+  hydrateFlows($('#preview'));
+  motion($('.done'), { opacity: [0, 1], y: [12, 0] }, { duration: 0.22 });
+  motion($('.done-icon'), { scale: [0.6, 1] }, { type: 'spring', bounce: 0.45, duration: 0.5 });
+  $('.done-actions .primary').focus({ preventScroll: true });
+}
+
+const widgetBox = (title, body, extra = '', cls = 'half', id = '') => `<section class="widget ${cls}" ${id ? `id="${id}"` : ''}>
   <div class="widget-head"><h2>${esc(title)}</h2>${extra}</div>
-  <section class="card">${body}</section>
-</div>`;
+  <div class="card">${body}</div>
+</section>`;
+
+/** Estado de una tarjeta en palabras: Al día, Pendiente, Vence pronto, Vencido o Sobrecupo. */
+function creditState(card) {
+  const status = card.creditStatus;
+  if (!status) return ['Al día', 'good', 'success'];
+  const st = status.statement;
+  if (status.overLimit > 0) return ['Sobrecupo', 'bad', 'error'];
+  if (st?.pending > 0 && st.daysLeft < 0) return ['Vencido', 'bad', 'error'];
+  if (st?.pending > 0 && st.daysLeft === 0) return ['Vence hoy', 'warn', 'warning'];
+  if (st?.pending > 0 && st.daysLeft <= card.credit.remindDays) return [`Vence en ${T.plural(st.daysLeft, 'día', 'días')}`, 'warn', 'clock'];
+  if (st?.pending > 0) return ['Pendiente', 'info', 'clock'];
+  if (!st && status.debt > 0) return ['Sin extracto', 'info', 'receipt'];
+  return ['Al día', 'good', 'success'];
+}
+const creditChip = (card) => statusChip(...creditState(card));
 
 function accountRow(a) {
   const [typeLabel] = ACCOUNT_TYPES[a.type] || ACCOUNT_TYPES.banco;
   const isDefault = a.id === S.settings.defaultAccountId;
   const credit = a.creditStatus;
-  return `<button class="tx" data-action="${credit ? 'credit-detail' : 'acc-edit'}" data-id="${esc(a.id)}">
-    ${accountIcon(a.type)}
-    <span class="grow"><span class="title">${esc(a.name)}</span><span class="meta">${esc(typeLabel)}
-      ${isDefault ? ' · <span class="chip">Predeterminada</span>' : ''}</span></span>
+  return `<button class="tx account-row" data-action="${credit ? 'credit-detail' : 'acc-edit'}" data-id="${esc(a.id)}">
+    ${accountIcon(a.type, '')}
+    <span class="grow"><span class="title">${esc(a.name)}</span><span class="meta">${esc(credit && a.issuer ? `${typeLabel} · ${a.issuer}` : typeLabel)}
+      ${isDefault ? '<span class="chip">Predeterminada</span>' : ''}</span></span>
     <span class="account-value"><span class="amount num ${!credit && a.balance < 0 ? 'neg' : ''}">${safeMoney(credit ? credit.available : a.balance, a.currency)}</span>
       ${credit ? (credit.overLimit ? `<small class="neg">Sobrecupo ${safeMoney(credit.overLimit, a.currency)}</small>` : '<small class="muted">Cupo disponible</small>') : ''}</span>
   </button>`;
@@ -626,29 +765,73 @@ function accountRow(a) {
 
 function accountsCard() {
   return widgetBox('Mis cuentas', `<div class="accounts-list">${(S.accounts || []).map(accountRow).join('')}</div>`,
-    '<button type="button" class="btn ghost small" data-action="credit-new">+ Tarjeta</button>', '');
+    `<button type="button" class="btn ghost small" data-action="acc-new">${ico('plus')} Cuenta</button>`, 'half');
 }
 
-function creditReminders() {
-  const cards = creditAccounts().filter((a) => a.creditStatus?.reminder)
-    .sort((a, b) => a.creditStatus.reminder.daysLeft - b.creditStatus.reminder.daysLeft);
-  return cards.map((a) => {
-    const { dueDate, daysLeft, pending } = a.creditStatus.reminder;
-    const when = daysLeft < 0 ? 'Venció' : daysLeft === 0 ? 'Vence hoy' : 'Próximo pago';
-    return `<section class="card credit-reminder ${daysLeft < 0 ? 'overdue' : ''}">
-      ${accountIcon('credito')}
-      <div class="grow"><strong>${when} · ${esc(a.name)}</strong>
-        <div class="muted small">${esc(fullDateLabel(dueDate))} · Pendiente del extracto</div>
-        <div class="credit-reminder-amount num">${safeMoney(pending, a.currency)}</div>
-      </div>
-      <button type="button" class="btn ghost small" data-action="credit-detail" data-id="${esc(a.id)}">Ver tarjeta</button>
+/** Deuda total de las tarjetas, aparte del dinero disponible, con el uso del cupo de cada una. */
+function debtCard() {
+  const cards = creditAccounts();
+  if (!cards.length) return '';
+  const total = sum(cards, (a) => Math.max(0, -(a.balanceBase ?? a.balance)));
+  return `<section class="widget half" aria-labelledby="debt-title">
+    <div class="widget-head"><h2 id="debt-title">Deuda en tarjetas</h2>
+      <button type="button" class="btn ghost small" data-action="credit-new">${ico('plus')} Tarjeta</button></div>
+    <div class="card debt-card">
+      <div class="debt-total"><span class="muted small">Total que debes</span>${flow(total, { key: 'debt-total', cls: 'debt-value' })}</div>
+      ${cards.map((card) => {
+        const status = card.creditStatus;
+        const pct = card.credit?.limit ? status.debt / card.credit.limit * 100 : 0;
+        return `<button type="button" class="debt-row" data-action="credit-detail" data-id="${esc(card.id)}">
+          <span class="debt-row-top">${accountIcon('credito')}<span class="grow"><strong>${esc(card.name)}</strong>
+            <small class="muted">${Math.round(pct)} % del cupo usado</small></span>${creditChip(card)}</span>
+          ${usageBar(pct, `Cupo usado de ${card.name}`)}
+        </button>`;
+      }).join('')}
+    </div>
+  </section>`;
+}
+
+/** Recordatorios de pago y aviso para confirmar el extracto nuevo después del corte. */
+function creditAlerts() {
+  return creditAccounts().map((card) => {
+    const status = card.creditStatus;
+    if (!status) return '';
+    const id = esc(card.id);
+    if (status.reminder) {
+      const { dueDate, daysLeft, pending } = status.reminder;
+      const overdue = daysLeft < 0;
+      const when = overdue ? `Venció el ${niceDate(dueDate)}` : daysLeft === 0 ? 'Vence hoy' : `Vence en ${T.plural(daysLeft, 'día', 'días')} · ${niceDate(dueDate)}`;
+      return `<section class="alert-card ${overdue ? 'bad' : 'warn'}" role="${overdue ? 'alert' : 'status'}">
+        <span class="alert-icon" aria-hidden="true">${ico(overdue ? 'error' : 'bell')}</span>
+        <div class="grow"><strong>${esc(card.name)}: pago ${overdue ? 'vencido' : 'pendiente'}</strong>
+          <p class="small">${esc(when)}</p>
+          <p class="alert-amount num">${safeMoney(pending, card.currency)}</p></div>
+        <div class="alert-actions"><button type="button" class="btn primary small" data-action="credit-payment" data-id="${id}">Registrar abono</button>
+          <button type="button" class="btn ghost small" data-action="credit-detail" data-id="${id}">${T.seeCard}</button></div>
+      </section>`;
+    }
+    const needsStatement = status.debt > 0 && (!status.statement || status.lastCut > status.statement.cutDate);
+    if (!needsStatement) return '';
+    return `<section class="alert-card info">
+      <span class="alert-icon" aria-hidden="true">${ico('receipt')}</span>
+      <div class="grow"><strong>${esc(card.name)} hizo corte el ${esc(niceDate(status.lastCut))}</strong>
+        <p class="small">Confirma el extracto del banco y te recordaremos cuánto y cuándo pagar.</p></div>
+      <div class="alert-actions"><button type="button" class="btn primary small" data-action="credit-statement" data-id="${id}" ${status.statement ? 'data-fresh="true"' : ''}>Confirmar extracto</button></div>
     </section>`;
   }).join('');
+}
+
+function greeting() {
+  const hour = new Date().getHours();
+  const hello = hour < 12 ? 'Buenos días' : hour < 19 ? 'Buenas tardes' : 'Buenas noches';
+  const name = S.settings.userName?.trim();
+  return name ? `${hello}, ${name}` : hello;
 }
 
 function viewInicio() {
   const w = new Set(S.settings.widgets);
   const currentMonth = today().slice(0, 7);
+  const monthName = new Date().toLocaleDateString('es', { month: 'long' });
   const tx = S.transactions.filter((t) => t.date.startsWith(currentMonth));
   const exp = tx.filter((t) => t.type === 'expense');
   const inc = sum(tx.filter((t) => t.type === 'income'));
@@ -656,53 +839,86 @@ function viewInicio() {
   const accountsTotal = sum(cashAccounts(), (a) => a.balanceBase ?? a.balance ?? 0);
   const recent = [...S.transactions, ...(S.transfers || []).map((tr) => ({ ...tr, _kind: 'transfer' }))]
     .sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || '').localeCompare(a.createdAt || '')).slice(0, 6);
+  const budgets = plansForToday().filter((plan) => plan.kind === 'limit' && !plan.complete && plan.range.start <= today());
+  const upcoming = S.recurring.filter((r) => r.active).sort((a, b) => a.nextDate.localeCompare(b.nextDate)).slice(0, 4);
+  const dateLabel = new Date().toLocaleDateString('es', { weekday: 'long', day: 'numeric', month: 'long' });
   const hero = w.has('resumen') ? `<section class="hero home-hero" aria-labelledby="home-balance-title">
-      <div class="label" id="home-balance-title">Disponible en tus cuentas</div>
-      <div class="value num ${accountsTotal < 0 ? 'neg' : ''}">${money(accountsTotal)}</div>
+      <p class="label" id="home-balance-title">Disponible en tus cuentas</p>
+      <div class="value ${accountsTotal < 0 ? 'neg' : ''}">${flow(accountsTotal, { key: 'home-total' })}</div>
       <div class="flows">
-        <span class="in num"><small>${ico('trendUp')} Ingresos del mes</small>+${money(inc)}</span>
-        <span class="out num"><small>${ico('trendDown')} Gastos del mes</small>−${money(out)}</span>
+        <span class="in"><small>${ico('trendUp')} Ingresos de ${esc(monthName)}</small>${flow(inc, { key: 'home-in', sign: '+ ' })}</span>
+        <span class="out"><small>${ico('trendDown')} Gastos de ${esc(monthName)}</small>${flow(out, { key: 'home-out', sign: '− ' })}</span>
       </div>
     </section>` : '';
+  const first = !recent.length;
+  const cards = [];
+  if (w.has('recientes')) cards.push(`<section class="widget half home-recent">
+      <div class="widget-head"><h2>Recientes</h2>${first ? '' : '<button class="btn ghost small" data-action="go" data-view="movimientos">Ver todos</button>'}</div>
+      ${first ? `<div class="card">${emptyState(T.empty.tx, { icon: 'receipt', actionName: 'capture' })}
+        ${creditAccounts().length ? '' : '<div class="empty-extra"><button class="btn ghost small" data-action="demo">Cargar datos de ejemplo</button></div>'}</div>`
+        : groupedTxHtml(recent)}
+    </section>`);
+  if (w.has('presupuestos')) cards.push(widgetBox('Límites de gasto',
+    budgets.length ? budgets.map((plan) => meter(plan.category, plan.used, plan.amount)).join('') : `<p class="empty">${T.empty.budgets}</p>`,
+    `<button class="btn ghost small" data-action="go" data-view="plan" data-tab="active">${budgets.length ? 'Ver planes' : 'Crear límite'}</button>`));
+  if (w.has('categorias')) cards.push(widgetBox(`Gastos de ${monthName} por categoría`, categoryBars(exp)));
+  if (w.has('tendencia')) cards.push(widgetBox('Últimos seis meses', trendChart()));
+  if (w.has('recurrentes') && upcoming.length) cards.push(widgetBox('Próximos cobros',
+    upcoming.map((r) => `<div class="balance"><span class="row nowrap">${catIcon(r.category, 'sm', r.type)}<span><strong>${esc(r.description)}</strong> <span class="muted small">· ${dayLabel(r.nextDate)}</span></span></span><span class="num ${r.type === 'income' ? 'pos' : ''}">${r.type === 'income' ? '+' : '−'} ${safeMoney(r.amount, r.currency)}</span></div>`).join(''),
+    '<button class="btn ghost small" data-action="go" data-view="plan" data-tab="recurrentes">Ver todos</button>'));
+  if (w.has('cuentas')) cards.push(accountsCard());
 
-  const greeting = `Hola, ${S.settings.userName || 'Santiago'}`;
-  return `${head(greeting, { sub: monthLabel(currentMonth), cls: 'home-head' })}
+  return `${head(greeting(), { sub: dateLabel, cls: 'home-head', extra: `<button type="button" class="btn icon circle-btn" data-action="go" data-view="asistente" aria-label="Preguntar al Asistente">${ico('bot')}</button>` })}
   <div class="grid home-grid">
     ${hero}
-    ${creditReminders()}
-    ${w.has('cuentas') ? accountsCard() : ''}
-    ${w.has('recientes') ? `<section class="home-recent">
-      <div class="widget-head"><h2>Movimientos</h2><button class="btn ghost small" data-action="go" data-view="movimientos">Ver todos</button></div>
-      ${recent.length ? groupedTxHtml(recent) : '<div class="card"><p class="empty">Registra tu primer movimiento con el botón +.</p></div>'}
-    </section>` : ''}
-    ${!recent.length && !creditAccounts().length ? '<div class="section-action"><button class="btn ghost small" data-action="demo">Cargar datos de ejemplo</button></div>' : ''}
+    ${creditAlerts()}
+    ${debtCard()}
+    ${cards.join('')}
   </div>`;
 }
 
-function viewResumen() {
-  const w = new Set(S.settings.widgets);
-  const currentMonth = today().slice(0, 7);
-  const exp = S.transactions.filter((t) => t.date.startsWith(currentMonth) && t.type === 'expense');
-  const budgets = plansForToday().filter((plan) => plan.kind === 'limit' && !plan.complete && plan.range.start <= today());
-  const upcoming = S.recurring.filter((r) => r.active).sort((a, b) => a.nextDate.localeCompare(b.nextDate)).slice(0, 4);
+/** «Más»: herramientas y ajustes, con búsqueda. [grupo, vista, sección, ícono, nombre, ayuda, palabras clave] */
+const MORE_ITEMS = [
+  ['Herramientas', 'asistente', '', 'bot', 'Asistente', 'Pregunta por tus gastos, metas y ahorro', 'chat ia preguntar'],
+  ['Herramientas', 'listas', '', 'users', 'Listas compartidas', 'Divide gastos de un viaje o del apartamento', 'dividir amigos'],
+  ['Ajustes', 'ajustes', 'ajustes-perfil', 'user', 'Perfil y apariencia', 'Tu nombre, el tema y las secciones de Inicio', 'tema oscuro claro saludo widgets'],
+  ['Ajustes', 'ajustes', 'ajustes-cuentas', 'wallet', 'Cuentas y tarjetas', 'Saldos, tarjetas de crédito y cuenta predeterminada', 'banco nequi credito cupo'],
+  ['Ajustes', 'ajustes', 'ajustes-categorias', 'tag', 'Categorías', 'Crea o elimina tus categorías', 'iconos colores'],
+  ['Ajustes', 'ajustes', 'ajustes-moneda', 'coins', 'Moneda y conversor', 'Moneda principal y tasas de cambio', 'dolar euro cop'],
+  ['Ajustes', 'ajustes', 'ajustes-auto', 'phone', 'Automatizaciones', 'WhatsApp, notificaciones del banco y Atajos', 'token android apple'],
+  ['Ajustes', 'ajustes', 'ajustes-ia', 'spark', 'Inteligencia artificial', 'Qué datos recibe el proveedor', 'openai gemini privacidad'],
+  ['Ajustes', 'ajustes', 'ajustes-datos', 'database', 'Datos y respaldo', 'Importar, exportar, ejemplo y borrar todo', 'csv backup respaldo exportar'],
+];
 
-  const cards = [];
-  if (w.has('presupuestos')) cards.push(widgetBox('Presupuestos',
-    budgets.length ? budgets.map((plan) => meter(plan.category, plan.used, plan.amount)).join('') : '<p class="empty">Crea un límite de gasto para ver tu avance.</p>',
-    '<button class="btn ghost small" data-action="go" data-view="plan" data-tab="active">Ver planes</button>'));
-  if (w.has('categorias')) cards.push(widgetBox('Gastos por categoría', categoryBars(exp)));
-  if (w.has('tendencia')) cards.push(widgetBox('Ingresos y gastos, últimos 6 meses', trendChart()));
-  if (w.has('recurrentes') && upcoming.length) cards.push(widgetBox('Próximos cobros',
-    upcoming.map((r) => `<div class="balance"><span class="row nowrap">${catIcon(r.category, 'sm')}<span>${esc(r.description)} <span class="muted small">· ${dayLabel(r.nextDate)}</span></span></span><span class="num">${r.type === 'income' ? '+' : '−'}${safeMoney(r.amount, r.currency)}</span></div>`).join(''),
-    '<button class="btn ghost small" data-action="go" data-view="plan" data-tab="recurrentes">Ver todos</button>'));
-  if (S.lists.length) cards.push(widgetBox('Listas compartidas',
-    S.lists.slice(0, 3).map(listRow).join(''),
-    '<button class="btn ghost small" data-action="go" data-view="listas">Ver todas</button>'));
+function viewMas() {
+  const groups = [...new Set(MORE_ITEMS.map(([group]) => group))];
+  return `${head('Más')}
+  <div class="sheet-search more-search">${ico('search')}<input type="search" id="more-q" placeholder="Buscar en Más" aria-label="Buscar en Más" autocomplete="off"></div>
+  <div class="more-list" id="more-list">
+    ${groups.map((group) => `<h2 class="more-group">${esc(group)}</h2>
+      ${MORE_ITEMS.filter(([g]) => g === group).map(([, view, section, icon, label, hint, words]) =>
+        `<button type="button" class="more-item" data-action="go" data-view="${view}" ${section ? `data-section="${section}"` : ''} data-search="${esc(searchKey(`${label} ${hint} ${words}`))}">
+          <span class="cat" style="--cat:#2563eb" aria-hidden="true">${ico(icon)}</span>
+          <span class="grow"><strong>${esc(label)}</strong><small>${esc(hint)}</small></span>${ico('next')}</button>`).join('')}`).join('')}
+    ${S.cloud ? `<h2 class="more-group">Sesión</h2><button type="button" class="more-item" data-action="logout" data-search="cerrar sesion salir">
+      <span class="cat" style="--cat:#64748b" aria-hidden="true">${ico('logout')}</span><span class="grow"><strong>Cerrar sesión</strong><small>Sal de Bolsillo en este dispositivo</small></span></button>` : ''}
+    <p class="empty more-empty" hidden>${T.empty.more}</p>
+  </div>
+  <p class="small muted more-foot">Vista compacta para la pantalla de inicio del teléfono: <a href="/widget.html">abrir widget</a>.</p>`;
+}
 
-  return `${head('Resumen', { sub: monthLabel(currentMonth) })}
-  <div class="grid">
-    ${cards.length ? cards.join('') : '<section class="card"><p class="empty">No hay tarjetas activas para mostrar. Puedes activarlas en Ajustes.</p></section>'}
-  </div>`;
+let moreNodes = null;
+/** Filtra «Más» moviendo los mismos nodos, para que AutoAnimate muestre qué entra y qué sale. */
+function filterMore(query) {
+  const list = $('#more-list');
+  if (!list) return;
+  moreNodes ||= [...list.children];
+  const q = searchKey(query.trim());
+  const empty = moreNodes.find((node) => node.matches('.more-empty'));
+  const matches = q ? moreNodes.filter((node) => node.matches('.more-item') && node.dataset.search.includes(q))
+    : moreNodes.filter((node) => node !== empty);
+  empty.hidden = Boolean(matches.length) || !q;
+  list.replaceChildren(...matches, empty);
 }
 
 function matchesFilterRange(date, amount, f) {
@@ -747,7 +963,7 @@ function viewTransferDetail(tr) {
     </header>
     <article class="tx-ticket">
       <div class="tx-ticket-top">
-        <span class="tx-ticket-cat" style="--cat:#2563eb" aria-hidden="true">${ico('repeat')}</span>
+        <span class="tx-ticket-cat" style="--cat:#2563eb" aria-hidden="true">${ico(payment ? 'card' : 'transfer')}</span>
         <div class="tx-ticket-titles">
           <div class="tx-ticket-title">${esc(note || (payment ? 'Abono a tarjeta' : 'Transferencia'))}</div>
           <div class="tx-ticket-kind transfer">${payment ? 'ABONO A TARJETA' : 'TRANSFERENCIA'}</div>
@@ -774,10 +990,11 @@ function viewTransferDetail(tr) {
 
 function transferRow(tr) {
   const toAcc = accountById(tr.toAccountId);
-  return `<button class="tx" data-action="tr-detail" data-id="${esc(tr.id)}">
-    <span class="cat" style="--cat:#2563eb" aria-hidden="true">${ico(tr.kind === 'creditPayment' ? 'card' : 'repeat')}</span>
-    <span class="grow"><div class="title">${esc(tr.description || 'Transferencia')}</div><div class="meta"><span class="chip">→ ${esc(toAcc?.name || 'Destino')}</span></div></span>
-    <span style="text-align:right"><div class="amount num">${safeMoney(tr.amount, tr.fromCurrency)}</div></span>
+  const fromAcc = accountById(tr.fromAccountId);
+  return `<button class="tx" data-action="tr-detail" data-id="${esc(tr.id)}" data-swipe="tr">
+    <span class="cat" style="--cat:#2563eb" aria-hidden="true">${ico(tr.kind === 'creditPayment' ? 'card' : 'transfer')}</span>
+    <span class="grow"><span class="title">${esc(tr.description || 'Transferencia')}</span><span class="meta">${esc(fromAcc?.name || 'Cuenta eliminada')} → ${esc(toAcc?.name || 'Cuenta eliminada')}</span></span>
+    <span class="tx-amounts"><span class="amount num">${safeMoney(tr.amount, tr.fromCurrency)}</span></span>
   </button>`;
 }
 
@@ -791,7 +1008,7 @@ function groupedTxHtml(list) {
       day = t.date;
       const net = sum(list.filter((x) => x.date === day && x._kind !== 'transfer'), (x) => (x.type === 'income' ? x.amountBase : -x.amountBase));
       const label = day === today() ? 'Hoy' : day === yesterday ? 'Ayer' : dayLabel(day);
-      html += `<div class="day"><span>${label}</span><span class="num ${net > 0 ? 'pos' : ''}">${net > 0 ? '+' : ''}${money(net)}</span></div><div class="group">`;
+      html += `<div class="day"><span>${label}</span>${net ? `<span class="num ${net > 0 ? 'pos' : ''}">${net > 0 ? '+ ' : '− '}${money(Math.abs(net))}</span>` : ''}</div><div class="group">`;
     }
     html += t._kind === 'transfer' ? transferRow(t) : txRow(t);
   }
@@ -814,13 +1031,36 @@ function txListHtml() {
   const list = filteredTx();
   const transfers = filteredTransfers();
   const combined = [...list, ...transfers].sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || '').localeCompare(a.createdAt || ''));
-  if (!combined.length) return '<p class="empty">No hay movimientos con esos filtros.</p>';
+  if (!combined.length) {
+    if (!S.transactions.length && !(S.transfers || []).length) return `<div class="card">${emptyState(T.empty.tx, { icon: 'receipt', actionName: 'capture' })}</div>`;
+    return `<div class="card">${emptyState(T.empty.filtered, { icon: 'search', actionName: 'filters-reset' })}</div>`;
+  }
   const inc = sum(list.filter((t) => t.type === 'income'));
   const exp = sum(list.filter((t) => t.type === 'expense'));
-  let html = `<p class="small muted tx-summary">${list.length} movimiento(s)${transfers.length ? ` · ${transfers.length} transferencia(s)` : ''} · Ingresos ${money(inc)} · Gastos ${money(exp)}</p>`;
+  let html = `<div class="tx-summary" role="status"><span>${T.plural(list.length, 'movimiento', 'movimientos')}${transfers.length ? ` · ${T.plural(transfers.length, 'transferencia', 'transferencias')}` : ''}</span>
+    <span class="num">${inc ? `<b class="pos">+ ${money(inc)}</b>` : ''}${exp ? `<b class="out">− ${money(exp)}</b>` : ''}</span></div>`;
   html += groupedTxHtml(combined.slice(0, 400));
-  if (combined.length > 400) html += '<p class="empty small">Se muestran los primeros 400. Usa los filtros para acotar.</p>';
+  if (combined.length > 400) html += '<p class="empty small">Mostramos los primeros 400. Usa los filtros para acotar.</p>';
   return html;
+}
+
+/** Filtros activos como chips que se quitan con un toque. */
+function activeFilterChips() {
+  const f = ui.filters;
+  const chips = [];
+  const label = { expense: 'Gastos', income: 'Ingresos', transfer: 'Transferencias' };
+  if (f.type) chips.push(['type', label[f.type]]);
+  if (f.month) chips.push(['month', monthLabel(f.month)]);
+  if (f.from || f.to) chips.push(['range', `${f.from ? dayLabel(f.from) : 'Inicio'} – ${f.to ? dayLabel(f.to) : 'hoy'}`]);
+  if (f.category) chips.push(['category', f.category]);
+  if (f.accountId) chips.push(['accountId', accountById(f.accountId)?.name || 'Cuenta']);
+  if (f.tag) chips.push(['tag', '#' + f.tag]);
+  if (f.recurring) chips.push(['recurring', f.recurring === 'yes' ? 'Solo recurrentes' : 'No recurrentes']);
+  if (f.min !== '' || f.max !== '') chips.push(['amount', `${f.min !== '' ? money(+f.min) : '$ 0'} – ${f.max !== '' ? money(+f.max) : 'sin límite'}`]);
+  if (!chips.length) return '';
+  return `<div class="active-filters" aria-label="Filtros activos">${chips.map(([key, text]) =>
+    `<button type="button" class="chip removable" data-action="filter-remove" data-key="${key}" aria-label="Quitar filtro ${esc(text)}">${esc(text)}${ico('close')}</button>`).join('')}
+    <button type="button" class="btn ghost small" data-action="filters-reset">Quitar todos</button></div>`;
 }
 
 function viewMovimientos() {
@@ -828,11 +1068,12 @@ function viewMovimientos() {
   const count = [f.type, f.category, f.tag, f.accountId, f.recurring, f.month || f.from || f.to, f.min || f.max].filter(Boolean).length;
   return `${head('Movimientos')}
   <div class="movement-toolbar">
-    <div class="sheet-search">${ico('search')}<input type="search" id="q" placeholder="Buscar movimientos" value="${esc(f.q)}" aria-label="Buscar movimientos"></div>
+    <div class="sheet-search">${ico('search')}<input type="search" id="q" placeholder="Buscar movimientos" value="${esc(f.q)}" aria-label="Buscar movimientos" autocomplete="off"></div>
     <button type="button" class="btn movement-filter ${count ? 'is-active' : ''}" data-action="filters-open" aria-haspopup="dialog">
-      ${ico('sliders')} Filtros${count ? ` <span aria-label="${count} activos">${count}</span>` : ''}
+      ${ico('sliders')} <span class="label">Filtros</span>${count ? ` <span class="badge" aria-label="${count} activos">${count}</span>` : ''}
     </button>
   </div>
+  ${activeFilterChips()}
   <div id="tx-list">${txListHtml()}</div>`;
 }
 
@@ -922,27 +1163,34 @@ function planRangeLabel(period, range) {
 
 function planProgress(plan) {
   const goal = plan.kind === 'goal';
-  const pct = Math.round(plan.used / plan.amount * 100);
+  const pct = plan.amount ? Math.round(plan.used / plan.amount * 100) : 0;
   const over = !goal && plan.used > plan.amount;
   const format = (amount) => safeMoney(amount, plan.currency);
-  const left = goal && plan.complete ? 'Meta alcanzada' : over ? `Excediste el límite por ${format(plan.used - plan.amount)}`
+  const left = goal && plan.complete ? '¡Lo lograste! Alcanzaste la meta.' : over ? `Te pasaste del límite por ${format(plan.used - plan.amount)}`
     : `${goal ? 'Te faltan' : 'Te quedan'} ${format(Math.max(0, plan.amount - plan.used))}`;
   return `<div class="plan-progress ${over ? 'over' : ''}">
-    <progress aria-label="${goal ? 'Progreso de ahorro' : 'Límite utilizado'}" max="100" value="${Math.min(100, pct)}"></progress>
-    <div class="plan-figures"><span><b>${format(plan.used)}</b> <span class="muted">/ ${format(plan.amount)}</span></span><strong>${pct}%</strong></div>
-    <div class="small muted">${left}</div>
+    <div class="plan-figures"><span><b class="num">${format(plan.used)}</b> <span class="muted">de ${format(plan.amount)}</span></span><strong class="num">${pct} %</strong></div>
+    ${usageBar(pct, goal ? 'Avance de la meta' : 'Límite usado', { goal })}
+    <p class="small muted">${left}</p>
   </div>`;
+}
+
+function planStatus(plan) {
+  if (plan.kind === 'goal') return plan.complete ? statusChip('Meta cumplida', 'good', 'success') : statusChip('Ahorrando', 'info', 'piggy');
+  const pct = plan.amount ? plan.used / plan.amount * 100 : 0;
+  if (plan.complete) return statusChip('Terminado', 'neutral', 'check');
+  return pct > 100 ? statusChip('Límite superado', 'bad', 'error') : pct >= 80 ? statusChip('Cerca del límite', 'warn', 'warning') : statusChip('En control', 'good', 'success');
 }
 
 function planCard(plan) {
   const goal = plan.kind === 'goal';
   return `<article class="card plan-card">
-    <button type="button" class="plan-card-open" data-action="plan-detail" data-id="${esc(plan.id)}">
-      ${goal ? planBadge('target', 'savings') : catIcon(plan.category)}
+    <button type="button" class="plan-card-open" data-action="plan-detail" data-id="${esc(plan.id)}" aria-label="Ver ${esc(goal ? plan.name : plan.category)}">
+      ${goal ? planBadge('piggy', 'savings') : catIcon(plan.category)}
       <span class="grow"><strong>${esc(goal ? plan.name : plan.category)}</strong>
         <span class="muted small">${goal ? 'Meta de ahorro' : 'Límite de gasto'}</span>
         ${goal ? '' : `<span class="muted small plan-period-label">${esc(planRangeLabel(plan.period, plan.range))}</span>`}
-      </span>${ico('next')}
+      </span>${planStatus(plan)}
     </button>
     ${planProgress(plan)}
   </article>`;
@@ -955,39 +1203,35 @@ function planRecurring() {
     const mon = new Date(y, m - 1, d).toLocaleDateString('es', { month: 'short' }).replace('.', '');
     return `<span class="date-badge ${r.active ? '' : 'off'}" aria-hidden="true"><b>${d}</b><small>${esc(mon)}</small></span>`;
   };
-  return `<div class="stack">
-    <div class="section-action"><button class="btn primary" data-action="rec-new">${ico('plus')} Agregar recurrente</button></div>
-    <section class="card">
+  if (!rows.length) return `<div class="card">${emptyState(T.empty.recurring, { icon: 'repeat', actionName: 'rec-new' })}</div>`;
+  return `<section class="card">
       <h2>Próximos cobros e ingresos</h2>
-      ${rows.length ? rows.map((r) => `<div class="balance record-row">
+      ${rows.map((r) => `<div class="balance record-row">
         <span class="grow">${badge(r)}<span><strong>${esc(r.description)}</strong>
-          <div class="small muted">${FREQ[r.frequency]} · ${r.active ? dayLabel(r.nextDate) : 'en pausa'} · ${esc(r.category)}</div></span></span>
-        <span class="row record-actions"><span class="num">${r.type === 'income' ? '+' : '−'}${safeMoney(r.amount, r.currency)}</span>
-          <button class="btn icon" data-action="rec-toggle" data-id="${esc(r.id)}" data-active="${r.active}" aria-label="${r.active ? 'Pausar' : 'Reanudar'}">${ico(r.active ? 'pause' : 'play')}</button>
-          <button class="btn icon danger" data-action="rec-del" data-id="${esc(r.id)}" aria-label="Eliminar">${ico('trash')}</button></span>
-      </div>`).join('') : '<p class="empty">No hay transacciones recurrentes.</p>'}
-    </section>
-  </div>`;
+          <span class="small muted block">${FREQ[r.frequency]} · ${r.active ? dayLabel(r.nextDate) : 'en pausa'} · ${esc(r.category)}</span></span></span>
+        <span class="row record-actions"><span class="num ${r.type === 'income' ? 'pos' : ''}">${r.type === 'income' ? '+' : '−'} ${safeMoney(r.amount, r.currency)}</span>
+          <button class="btn icon" data-action="rec-toggle" data-id="${esc(r.id)}" data-active="${r.active}" aria-label="${r.active ? 'Pausar' : 'Reanudar'} ${esc(r.description)}">${ico(r.active ? 'pause' : 'play')}</button>
+          <button class="btn icon danger" data-action="rec-del" data-id="${esc(r.id)}" aria-label="Eliminar ${esc(r.description)}">${ico('trash')}</button></span>
+      </div>`).join('')}
+    </section>`;
 }
 
 function viewPlan() {
   const recurring = ui.planTab === 'recurrentes';
-  if (recurring) return `${head('Recurrentes', { extra: '<button type="button" class="btn ghost small" data-action="plan-tab" data-tab="active">Volver a Plan</button>' })}
+  if (recurring) return `${head('Recurrentes', { back: 'plan-back', extra: `<button class="btn primary small" data-action="rec-new">${ico('plus')} Agregar</button>` })}
     ${planRecurring()}`;
   const plans = plansForToday();
   const complete = ui.planTab === 'complete';
-  const tab = (v, label, icon) => `<button type="button" data-action="plan-tab" data-tab="${v}" aria-pressed="${ui.planTab === v}">${ico(icon)}${label}</button>`;
-  const header = head('Plan', { extra: '<button type="button" class="btn ghost small" data-action="plan-tab" data-tab="recurrentes">Recurrentes</button>' });
-  if (!plans.length) return `${header}<section class="card plan-empty">
-    <span class="plan-empty-icon" aria-hidden="true">${ico('plus')}</span>
-    <h2>No tienes ningún plan</h2><p class="muted">Crea límites de gasto o metas de ahorro para organizar tu dinero.</p>
-    <button type="button" class="btn ghost" data-action="plan-create" aria-haspopup="dialog">Crear mi primer plan</button>
-  </section>`;
+  const counts = { active: plans.filter((p) => !p.complete).length, complete: plans.filter((p) => p.complete).length };
+  const tab = (v, label, icon) => `<button type="button" data-action="plan-tab" data-tab="${v}" aria-pressed="${ui.planTab === v}">${ico(icon)}${label}<span class="count">${counts[v]}</span></button>`;
+  const header = head('Plan', { extra: `<button type="button" class="btn ghost small" data-action="plan-tab" data-tab="recurrentes">${ico('repeat')} Recurrentes</button>
+    ${plans.length ? `<button type="button" class="btn primary small" data-action="plan-create" aria-haspopup="dialog">${ico('plus')} Crear plan</button>` : ''}` });
+  if (!plans.length) return `${header}<div class="card">${emptyState(T.empty.plans, { icon: 'target', actionName: 'plan-create' })}</div>`;
   const visible = plans.filter((plan) => plan.complete === complete);
-  return `${header}<div class="plan-tabs" role="group" aria-label="Estado de los planes">
+  return `${header}<div class="plan-tabs seg wide" role="group" aria-label="Estado de los planes">
     ${tab('active', 'Activos', 'clock')}${tab('complete', 'Completados', 'check')}
   </div><div class="plan-cards">${visible.length ? visible.map(planCard).join('') :
-    `<p class="card empty">${complete ? 'Aún no tienes planes completados.' : 'No hay planes activos.'}</p>`}</div>`;
+    `<p class="card empty">${complete ? T.empty.plansDone : T.empty.plansActive}</p>`}</div>`;
 }
 
 function openPlanCreate() {
@@ -996,7 +1240,7 @@ function openPlanCreate() {
     </div><div class="plan-create-menu">
     <button type="button" data-action="plan-editor" data-kind="limit">${planBadge('shield', 'limit')}
       <span class="grow"><strong>Controlar un gasto</strong><small>Tope para una categoría</small></span>${ico('next')}</button>
-    <button type="button" data-action="plan-editor" data-kind="goal">${planBadge('target', 'savings')}
+    <button type="button" data-action="plan-editor" data-kind="goal">${planBadge('piggy', 'savings')}
       <span class="grow"><strong>Ahorrar para una meta</strong><small>Registra aportes a un objetivo</small></span>${ico('next')}</button>
   </div>`;
   showDialog('register');
@@ -1028,7 +1272,7 @@ function openPlanEditor(kind, plan) {
       <input type="hidden" name="kind" value="${kind}">
       ${planAmountField(goal ? 'Monto objetivo' : 'Límite máximo', plan?.amount ?? '', plan?.currency || base())}
       <div class="plan-fields">
-        ${goal ? `<label class="plan-field">${planBadge('target', 'savings')}<span><span class="small muted">Nombre de la meta</span>
+        ${goal ? `<label class="plan-field">${planBadge('piggy', 'savings')}<span><span class="small muted">Nombre de la meta</span>
           <input name="name" placeholder="Ej. Viaje a la playa" maxlength="60" value="${esc(plan?.name)}" required></span></label>` : `
         <label class="plan-field">${planBadge('shield', 'limit')}<span class="plan-field-text">
           <span class="small muted">Categoría</span><select name="category" aria-label="Categoría">
@@ -1050,6 +1294,7 @@ function openPlanEditor(kind, plan) {
     </div>
   </form>`;
   showDialog('transaction');
+  updatePlanSave($('[data-form="plan"]'));
 }
 
 function openPlanPeriod(trigger) {
@@ -1075,7 +1320,7 @@ function openPlanPeriod(trigger) {
   </form>`;
   enhanceControls(sheet);
   updatePlanPeriodPreview($('form', sheet));
-  sheet.showModal();
+  openSheet(sheet);
 }
 
 function planPeriodRange(form) {
@@ -1107,7 +1352,7 @@ function openPlanDetail(plan, range = plan.range, focusStep) {
   $('#dialog').innerHTML = `<div class="sheet-head"><h2 id="dialog-title">${esc(goal ? plan.name : plan.category)}</h2>
     <button type="button" class="btn icon" data-action="close" aria-label="Cerrar" autofocus>${ico('close')}</button></div>
     <div class="plan-detail">
-      <p class="muted small">${goal ? 'Meta de ahorro' : `Límite de gasto · ${history ? 'Recurrente' : esc(planRangeLabel(plan.period, range))}`}</p>
+      <div class="row between"><p class="muted small">${goal ? 'Meta de ahorro' : `Límite de gasto · ${history ? 'Se renueva solo' : esc(planRangeLabel(plan.period, range))}`}</p>${planStatus(plan)}</div>
       ${history ? `<div class="plan-history">
         ${periodButton(-1, 'Período anterior', !plan.id.startsWith('legacy:') && range.start <= plan.start)}
         <strong aria-live="polite">${esc(planRangeLabel(plan.period, range))}</strong>
@@ -1116,10 +1361,10 @@ function openPlanDetail(plan, range = plan.range, focusStep) {
       ${planProgress(history ? { ...plan, used: spendingInPlanRange(plan, range, today()) } : plan)}
       ${goal && plan.contributions.length ? `<div class="plan-contributions"><h3>Últimos aportes</h3>
         ${plan.contributions.slice(-6).reverse().map((entry) => `<div class="row between"><span>${esc(dayLabel(entry.date))}</span><strong>${safeMoney(entry.amount, plan.currency)}</strong></div>`).join('')}</div>` : ''}
-      <div class="row">
+      <div class="row sheet-actions">
         ${goal ? `<button type="button" class="btn primary" data-action="plan-contribution" data-id="${id}">${ico('plus')} Agregar aporte</button>` : ''}
-        <button type="button" class="btn" data-action="plan-editor" data-id="${id}">Editar</button>
-        <button type="button" class="btn icon danger" data-action="plan-delete" data-id="${id}" aria-label="Eliminar plan">${ico('trash')}</button>
+        <button type="button" class="btn" data-action="plan-editor" data-id="${id}">${ico('pencil')} Editar</button>
+        <button type="button" class="btn ghost danger" data-action="plan-delete" data-id="${id}">${ico('trash')} Eliminar</button>
       </div>
     </div>`;
   showDialog('plan-detail', focusStep === undefined);
@@ -1177,10 +1422,10 @@ function viewLista() {
   const real = l.expenses.filter((e) => !e.settlement);
   const who = (name) => avatar(name, Math.max(0, l.members.indexOf(name)));
   return `<div class="head">
-    <div class="row nowrap">${sharedCode ? '' : `<button class="btn icon" data-action="list-back" aria-label="Volver a las listas">${ico('back')}</button>`}<h1>${esc(l.name)}</h1></div>
-    <div class="row"><button class="btn" data-action="list-share">${ico('link')} ${S?.cloud || l.cloud ? 'Copiar enlace privado' : 'Copiar enlace'}</button>${sharedCode ? '' : `<button class="btn icon danger" data-action="list-del" aria-label="Eliminar lista">${ico('trash')}</button>`}</div>
+    ${sharedCode ? '' : `<button class="btn icon circle-btn" data-action="list-back" aria-label="Volver a las listas">${ico('back')}</button>`}
+    <div class="head-titles"><p class="head-sub">${T.plural(l.members.length, 'persona', 'personas')} · total ${money(sum(real, (e) => e.amount))}</p><h1>${esc(l.name)}</h1></div>
+    <div class="head-actions"><button class="btn small" data-action="list-share">${ico('link')} ${S?.cloud || l.cloud ? 'Copiar enlace privado' : 'Copiar enlace'}</button>${sharedCode ? '' : `<button class="btn icon danger" data-action="list-del" aria-label="Eliminar la lista ${esc(l.name)}">${ico('trash')}</button>`}</div>
   </div>
-  <p class="muted" style="margin:-10px 0 16px">${l.members.length} personas · total ${money(sum(real, (e) => e.amount))}</p>
   <div class="grid">
     <div class="section-action"><button class="btn primary" data-action="list-expense-new">${ico('plus')} Agregar gasto compartido</button></div>
     <section class="card half">
@@ -1188,7 +1433,7 @@ function viewLista() {
       ${l.members.map((m) => `<div class="balance"><span class="row nowrap">${who(m)}<strong>${esc(m)}</strong></span><span class="num ${b[m] > 0.5 ? 'pos' : b[m] < -0.5 ? 'neg' : 'muted'}">${b[m] > 0.5 ? 'le deben ' + money(b[m]) : b[m] < -0.5 ? 'debe ' + money(-b[m]) : 'al día'}</span></div>`).join('')}
       <h2 style="margin:18px 0 4px">Cómo saldar</h2>
       ${pays.length ? pays.map((p) => `<div class="balance"><span><strong>${esc(p.from)}</strong> le paga a <strong>${esc(p.to)}</strong> <span class="num">${money(p.amount)}</span></span>
-        <button class="btn small" data-action="list-settle" data-from="${esc(p.from)}" data-to="${esc(p.to)}" data-amount="${p.amount}">Marcar pagado</button></div>`).join('') : '<p class="muted small">Todo está saldado.</p>'}
+        <button class="btn small" data-action="list-settle" data-from="${esc(p.from)}" data-to="${esc(p.to)}" data-amount="${p.amount}">Marcar pagado</button></div>`).join('') : `<p class="inline-note good">${ico('success')}<span>Todo está saldado.</span></p>`}
       <div class="row form-note"><button class="btn" data-action="list-member-new">${ico('plus')} Agregar persona</button></div>
     </section>
     <section class="card half">
@@ -1197,7 +1442,7 @@ function viewLista() {
         <span class="grow"><span class="cat" style="--cat:${e.settlement ? '#059669' : '#64748b'}" aria-hidden="true">${ico(e.settlement ? 'check' : 'receipt')}</span><span><strong>${esc(e.description)}</strong>
           <div class="small muted">${e.settlement ? `${esc(e.paidBy)} le pagó a ${esc(e.participants[0])}` : `Pagó ${esc(e.paidBy)} · entre ${e.participants.map(esc).join(', ')}`} · ${dayLabel(e.date)}</div></span></span>
         <span class="row record-actions"><span class="num">${money(e.amount)}</span><button class="btn icon danger" data-action="list-exp-del" data-id="${esc(e.id)}" aria-label="Eliminar">${ico('trash')}</button></span>
-      </div>`).join('') : '<p class="empty">Aún no hay gastos en esta lista.</p>'}
+      </div>`).join('') : `<p class="empty">${T.empty.listExpenses}</p>`}
     </section>
   </div>`;
 }
@@ -1227,19 +1472,16 @@ function openListDialog() {
 function listRow(l) {
   return `<button class="tx" data-action="list-open" data-code="${esc(l.code)}">
     <span class="cat" style="--cat:#2563eb" aria-hidden="true">${ico('users')}</span>
-    <span class="grow"><div class="title">${esc(l.name)}</div><div class="meta">${l.members} personas</div></span>
+    <span class="grow"><span class="title">${esc(l.name)}</span><span class="meta">${T.plural(l.members, 'persona', 'personas')}</span></span>
     <span class="amount num">${money(l.total)}</span></button>`;
 }
 
 function viewListas() {
   if (ui.list) return viewLista();
-  return `${head('Listas compartidas')}
+  return `${head('Listas compartidas', { back: 'go-more', extra: S.lists.length ? `<button class="btn primary small" data-action="list-new">${ico('plus')} Nueva lista</button>` : '' })}
   <div class="stack">
-    <div class="section-action"><button class="btn primary" data-action="list-new">${ico('plus')} Nueva lista</button></div>
-    <section class="card">
-      <h2>Tus listas</h2>
-      ${S.lists.length ? S.lists.map(listRow).join('') : '<p class="empty">No tienes listas todavía.</p>'}
-    </section>
+    ${S.lists.length ? `<section class="card"><div class="accounts-list">${S.lists.map(listRow).join('')}</div></section>`
+      : `<div class="card">${emptyState(T.empty.lists, { icon: 'users', actionName: 'list-new' })}</div>`}
   </div>`;
 }
 
@@ -1260,15 +1502,15 @@ function chatProposal(message) {
   const details = draft.action === 'budget'
     ? draft.budgets.map(row => `<li><strong>${esc(row.category)}</strong><br>${row.previous === null ? 'Sin límite' : exactMoney(row.previous, draft.baseCurrency)} → ${exactMoney(row.amount, draft.baseCurrency)} (${esc(draft.baseCurrency)})</li>`)
     : draft.items.map(row => `<li><strong>${esc(row.description)} · ${exactMoney(row.amount, row.currency)} (${esc(row.currency)})</strong><br>${esc(row.category)} · ${draft.action === 'recurring' ? esc(FREQ[row.frequency]) + ' · Desde ' : ''}${esc(row.date)}${row.recordToday ? '<br>También se registrará el primer gasto hoy.' : ''}</li>`);
-  const status = { saved: 'Guardado.', discarded: 'Propuesta descartada.', expired: 'La propuesta ya no está disponible.' }[message.draftStatus];
+  const status = { saved: 'Listo, lo guardamos.', discarded: 'Descartaste la propuesta. No se guardó nada.', expired: 'La propuesta venció. Pide una nueva si aún la necesitas.' }[message.draftStatus];
   return `<div class="chat-proposal">
     <strong>${titles[draft.action]}</strong>
     <ul>${details.join('')}</ul>
-    ${status ? `<p class="small">${status}</p>` : `<div class="row">
-      <button type="button" class="btn primary" data-action="chat-decision" data-id="${esc(draft.id)}" data-decision="confirm" ${message.draftBusy ? 'disabled' : ''}>${message.draftBusy ? 'Procesando…' : 'Confirmar'}</button>
-      <button type="button" class="btn" data-action="chat-decision" data-id="${esc(draft.id)}" data-decision="discard" ${message.draftBusy ? 'disabled' : ''}>Descartar</button>
+    ${status ? `<p class="inline-note ${message.draftStatus === 'saved' ? 'good' : ''}">${ico(message.draftStatus === 'saved' ? 'success' : 'info')}<span>${status}</span></p>` : `<div class="row">
+      <button type="button" class="btn primary small" data-action="chat-decision" data-id="${esc(draft.id)}" data-decision="confirm" ${message.draftBusy ? 'disabled' : ''}>${message.draftBusy ? 'Guardando…' : 'Confirmar y guardar'}</button>
+      <button type="button" class="btn ghost small" data-action="chat-decision" data-id="${esc(draft.id)}" data-decision="discard" ${message.draftBusy ? 'disabled' : ''}>Descartar</button>
     </div>`}
-    ${message.draftError ? `<p class="small chat-warning" role="alert">${esc(message.draftError)}</p>` : ''}
+    ${message.draftError ? `<p class="field-error" role="alert">${ico('error')}<span>${esc(message.draftError)}</span></p>` : ''}
   </div>`;
 }
 
@@ -1284,10 +1526,12 @@ function viewAsistente() {
     </header>
     ${hasChat
       ? `<div class="chat" id="chat" role="log" aria-label="Conversación con el asistente">
-          ${ui.chat.map((m) => `<div class="msg ${m.role}">${esc(m.text)}${chatProposal(m)}${m.warning ? `<div class="chat-warning">${esc(m.warning)} La respuesta es del modo local.</div>` : ''}</div>`).join('')}
+          ${ui.chat.map((m) => `<div class="msg ${m.role} ${m.failed ? 'failed' : ''}">${m.pending
+            ? `<span class="typing" role="status" aria-label="${esc(m.text)}"><i></i><i></i><i></i></span>`
+            : esc(m.text)}${chatProposal(m)}${m.warning ? `<div class="chat-warning">${ico('info')}<span>${esc(m.warning)} La respuesta es del modo local.</span></div>` : ''}</div>`).join('')}
         </div>`
       : `<div class="chat-welcome">
-          <div class="chat-hero-ico" aria-hidden="true">${ico('trendSpark')}</div>
+          <div class="chat-hero-ico" aria-hidden="true">${ico('bot')}</div>
           <h2 class="chat-hero-title">Hola, soy Bolsillo.</h2>
           <p class="chat-hero-sub">Pregúntame lo que quieras sobre tu dinero: cuánto gastaste y en qué, si te alcanza para algo o cómo ahorrar más. Respondo con tus propios números.</p>
           <div class="chat-suggestions">
@@ -1295,7 +1539,7 @@ function viewAsistente() {
           </div>
         </div>`}
     <form class="chat-pill" data-form="ask">
-      <input name="question" placeholder="Pregunta sobre tu dinero..." aria-label="Pregunta" autocomplete="off" maxlength="1000" required>
+      <input name="question" placeholder="Pregunta sobre tu dinero…" aria-label="Pregunta" autocomplete="off" maxlength="1000" required>
       <button type="submit" class="chat-send" ${ui.asking ? 'disabled' : ''} aria-label="Enviar">${ico('send')}</button>
     </form>
   </div>`;
@@ -1304,57 +1548,51 @@ function viewAsistente() {
 function viewAjustes() {
   const s = S.settings;
   const origin = location.origin;
-  const W = [['resumen', 'Resumen del mes'], ['cuentas', 'Mis cuentas'], ['categorias', 'Gastos por categoría'], ['tendencia', 'Tendencia de 6 meses'], ['presupuestos', 'Presupuestos'], ['recientes', 'Últimos movimientos'], ['recurrentes', 'Próximos recurrentes']];
-  return `${head('Ajustes')}
-  <div class="grid">
-    <section class="card half">
-      <h2>Apariencia</h2>
-      <div class="seg" role="group" aria-label="Tema">${[['auto', 'Automático'], ['light', 'Claro'], ['dark', 'Oscuro']].map(([v, l]) => `<button data-action="theme" data-theme="${v}" aria-pressed="${s.theme === v}">${l}</button>`).join('')}</div>
-      <h2 style="margin:18px 0 8px">Widgets del inicio</h2>
-      <div class="stack" style="gap:8px">${W.map(([k, l]) => `<label class="check"><input type="checkbox" data-widget="${k}" ${s.widgets.includes(k) ? 'checked' : ''}> ${l}</label>`).join('')}</div>
-      <p class="small muted" style="margin-top:12px">Vista compacta para la pantalla de inicio del teléfono: <a href="/widget.html">abrir widget</a>. Instala la app desde el menú del navegador («Instalar» o «Agregar a inicio»).</p>
-    </section>
-    <section class="card half">
-      <h2>Moneda</h2>
-      <label>Moneda principal<select data-setting="baseCurrency">${SEL}${opts(S.currencies, s.baseCurrency)}</select></label>
-      <p class="small muted" style="margin-top:6px">Los movimientos en otra moneda se convierten solos. Tasas: ${S.rates?.live ? 'actualizadas el ' + new Date(S.rates.fetchedAt).toLocaleDateString('es') : 'de referencia aproximadas (sin conexión al servicio de tasas)'}.</p>
-      <h2 style="margin:18px 0 8px">Conversor</h2>
-      <form class="row nowrap" data-form="convert"><input name="amount" type="number" step="any" min="0" value="100" aria-label="Monto"><select name="from" aria-label="Moneda de origen">${SEL}${opts(S.currencies, s.baseCurrency === 'USD' ? 'EUR' : 'USD')}</select><button class="btn">Convertir</button></form>
-      <p id="convert-out" class="num" style="margin-top:8px"></p>
-    </section>
-    <section class="card half">
-      <div class="row between"><h2>Cuentas</h2><div class="row">
+  const W = [['resumen', 'Disponible, ingresos y gastos'], ['recientes', 'Movimientos recientes'], ['presupuestos', 'Límites de gasto'], ['categorias', 'Gastos por categoría'], ['tendencia', 'Últimos seis meses'], ['recurrentes', 'Próximos cobros'], ['cuentas', 'Mis cuentas']];
+  const section = (id, icon, title, body, cls = 'half') => `<section class="card settings-card ${cls}" id="${id}" tabindex="-1" aria-labelledby="${id}-title">
+    <h2 id="${id}-title"><span class="cat sm" style="--cat:#2563eb" aria-hidden="true">${ico(icon)}</span>${title}</h2>${body}</section>`;
+  const exp = S.customCategories?.expense || [];
+  const inc = S.customCategories?.income || [];
+  return `${head('Ajustes', { back: 'go-more' })}
+  <div class="grid settings-grid">
+    ${section('ajustes-perfil', 'user', 'Perfil y apariencia', `
+      <form class="inline-form" data-form="profile">
+        <label>Cómo te saludamos<input name="userName" maxlength="40" placeholder="Tu nombre (opcional)" value="${esc(s.userName || '')}" autocomplete="given-name"></label>
+        <button class="btn small">Guardar</button>
+      </form>
+      <p class="small muted">Sin nombre, Inicio solo dice «Buenos días».</p>
+      <h3>Tema</h3>
+      <div class="seg wide" role="group" aria-label="Tema">${[['auto', 'Automático'], ['light', 'Claro'], ['dark', 'Oscuro']].map(([v, l]) => `<button data-action="theme" data-theme="${v}" aria-pressed="${s.theme === v}">${l}</button>`).join('')}</div>
+      <h3>Secciones de Inicio</h3>
+      <div class="switch-list">${W.map(([k, l]) => `<label class="switch"><span>${l}</span><input type="checkbox" role="switch" data-widget="${k}" ${s.widgets.includes(k) ? 'checked' : ''}></label>`).join('')}</div>`)}
+    ${section('ajustes-cuentas', 'wallet', 'Cuentas y tarjetas', `
+      <div class="row section-buttons">
         <button class="btn small" data-action="acc-new">${ico('plus')} Cuenta</button>
-        <button class="btn small" data-action="credit-new">${ico('plus')} Tarjeta</button>
-      </div></div>
-      <div class="accounts-list">
-        ${(S.accounts || []).map(accountRow).join('')}
+        <button class="btn small" data-action="credit-new">${ico('card')} Tarjeta de crédito</button>
       </div>
-      <label style="margin-top:12px">Cuenta predeterminada<select data-setting="defaultAccountId">${SEL}${opts(cashAccounts().map((a) => [a.id, a.name]), s.defaultAccountId)}</select></label>
-    </section>
-    <section class="card half">
-      <h2>Categorías</h2>
+      <div class="accounts-list">${(S.accounts || []).map(accountRow).join('')}</div>
+      <label>Cuenta predeterminada<select data-setting="defaultAccountId">${SEL}${opts(cashAccounts().map((a) => [a.id, a.name]), s.defaultAccountId)}</select></label>
+      <p class="small muted">Se usa cuando un movimiento no dice de qué cuenta sale.</p>`)}
+    ${section('ajustes-categorias', 'tag', 'Categorías', `
       <button type="button" class="btn ghost create-category" data-action="category-new">${ico('plus')} Nueva categoría</button>
-      ${(() => {
-        const exp = S.customCategories?.expense || [];
-        const inc = S.customCategories?.income || [];
-        if (!exp.length && !inc.length) return '<p class="small muted" style="margin-top:10px">Aún no has creado categorías personalizadas.</p>';
-        return `<div class="chips" style="margin-top:12px">${[
-          ...exp.map((c) => `<button type="button" class="chip" data-action="cat-del" data-type="expense" data-name="${esc(c)}" title="Eliminar categoría">${catIcon(c, 'sm')} ${esc(c)} (Gasto) ×</button>`),
-          ...inc.map((c) => `<button type="button" class="chip" data-action="cat-del" data-type="income" data-name="${esc(c)}" title="Eliminar categoría">${catIcon(c, 'sm', 'income')} ${esc(c)} (Ingreso) ×</button>`),
-        ].join('')}</div>`;
-      })()}
-    </section>
-    <section class="card">
-      <h2>Inteligencia artificial</h2>
-      <p>${S.ai ? `${esc(S.aiProvider || 'El proveedor')} recibe el texto que analizas y los datos de tus movimientos cuando consultas al asistente.` : 'El analizador local está activo. Para usar OpenAI o Gemini, configura el proveedor y su clave en <code>.env</code> y reinicia el servidor.'}</p>
-    </section>
-    <section class="card">
-      <h2>Automatizaciones</h2>
-      <p class="muted small">WhatsApp, notificaciones bancarias de Android y Atajos de Apple envían texto a esta app. El paso a paso completo está en el archivo README.md.</p>
-      <div class="fields" style="margin:12px 0">
+      ${!exp.length && !inc.length ? '<p class="small muted">Aún no has creado categorías propias. Las de Bolsillo siempre están disponibles.</p>'
+        : `<div class="chips">${[
+          ...exp.map((c) => `<button type="button" class="chip removable" data-action="cat-del" data-type="expense" data-name="${esc(c)}" aria-label="Eliminar la categoría de gasto ${esc(c)}">${catIcon(c, 'sm')} ${esc(c)} <small>Gasto</small>${ico('close')}</button>`),
+          ...inc.map((c) => `<button type="button" class="chip removable" data-action="cat-del" data-type="income" data-name="${esc(c)}" aria-label="Eliminar la categoría de ingreso ${esc(c)}">${catIcon(c, 'sm', 'income')} ${esc(c)} <small>Ingreso</small>${ico('close')}</button>`),
+        ].join('')}</div>`}`)}
+    ${section('ajustes-moneda', 'coins', 'Moneda y conversor', `
+      <label>Moneda principal<select data-setting="baseCurrency">${SEL}${opts(S.currencies, s.baseCurrency)}</select></label>
+      <p class="small muted">Los movimientos en otra moneda se convierten solos. ${S.rates?.live ? `Tasas actualizadas el ${new Date(S.rates.fetchedAt).toLocaleDateString('es')}.` : 'Ahora usamos tasas de referencia, porque no hay conexión con el servicio de tasas.'}</p>
+      <h3>Conversor</h3>
+      <form class="convert-form" data-form="convert"><input name="amount" type="number" step="any" min="0" value="100" aria-label="Monto" inputmode="decimal"><select name="from" aria-label="Moneda de origen">${SEL}${opts(S.currencies, s.baseCurrency === 'USD' ? 'EUR' : 'USD')}</select><button class="btn">Convertir</button></form>
+      <p id="convert-out" class="num convert-out" role="status"></p>`)}
+    ${section('ajustes-ia', 'spark', 'Inteligencia artificial', `
+      <p>${S.ai ? `${esc(S.aiProvider || 'El proveedor')} recibe el texto que analizas y los datos de tus movimientos cuando consultas al Asistente.` : 'Bolsillo usa su analizador local: tus textos no salen de este servidor. Para usar OpenAI o Gemini, configura el proveedor y su clave en <code>.env</code> y reinicia el servidor.'}</p>`)}
+    ${section('ajustes-auto', 'phone', 'Automatizaciones', `
+      <p class="muted small">WhatsApp, las notificaciones bancarias de Android y los Atajos de Apple pueden enviar texto a Bolsillo. El paso a paso completo está en el archivo README.md.</p>
+      <div class="fields">
         <label>Dirección de entrada<input readonly value="${esc(origin)}/api/ingest" onfocus="this.select()"></label>
-        <label>Token secreto<span class="row nowrap"><input readonly id="token" type="password" value="${esc(s.token)}"><button type="button" class="btn" data-action="token-show">Ver</button><button type="button" class="btn" data-action="token-copy">Copiar</button></span></label>
+        <label>Token secreto<span class="row nowrap token-row"><input readonly id="token" type="password" value="${esc(s.token)}"><button type="button" class="btn small" data-action="token-show" aria-pressed="false">${ico('eye')} Ver</button><button type="button" class="btn small" data-action="token-copy">${ico('copy')} Copiar</button></span></label>
       </div>
       <details><summary>Android: notificaciones bancarias</summary><ol>
         <li>Instala una app de automatización como MacroDroid o Tasker.</li>
@@ -1368,27 +1606,36 @@ function viewAjustes() {
         <li>Cuerpo JSON: <code>{"source":"atajo","text":"[texto]"}</code>. Muestra el campo <code>message</code> de la respuesta.</li>
         <li>Opcional: lánzalo con Siri («Oye Siri, registrar gasto») o al usar Apple Pay con una automatización.</li>
       </ol></details>
-      <details><summary>WhatsApp ${S.whatsapp ? '<span class="chip">Configurado</span>' : ''}</summary><ol>
+      <details><summary>WhatsApp ${S.whatsapp ? statusChip('Configurado', 'good', 'success') : ''}</summary><ol>
         <li>Crea una app en Meta for Developers con el producto WhatsApp (Cloud API).</li>
         <li>Webhook: <code>${esc(origin)}/webhook/whatsapp</code> (debe ser una URL pública HTTPS) y como token de verificación usa tu token secreto.</li>
         <li>Define <code>WHATSAPP_TOKEN</code>, <code>WHATSAPP_PHONE_ID</code>, <code>WHATSAPP_APP_SECRET</code> y <code>WHATSAPP_ALLOWED_NUMBERS</code> en <code>.env</code>.</li>
         <li>Escribe «almuerzo 20 mil y taxi 12 mil» para registrar, o «? cuánto gasté este mes» para consultar.</li>
       </ol></details>
-      <div class="row" style="margin-top:12px"><button class="btn" data-action="token-regen">Generar token nuevo</button></div>
-    </section>
-    <section class="card">
-      <h2>Datos</h2>
-      <div class="row"><button class="btn" data-action="demo">Cargar datos de ejemplo</button><button class="btn" data-action="import">Importar CSV</button><a class="btn" href="/api/export.csv" download>Exportar CSV</a><a class="btn" href="/api/backup.json" download>Descargar respaldo completo</a><button class="btn danger" data-action="reset">Borrar todos los datos</button>${S.cloud ? '<button class="btn" data-action="logout">Cerrar sesión</button>' : ''}</div>
-    </section>
+      <div class="row section-buttons"><button class="btn small" data-action="token-regen">${ico('refresh')} Generar token nuevo</button></div>`, '')}
+    ${section('ajustes-datos', 'database', 'Datos y respaldo', `
+      <div class="data-actions">
+        <a class="btn" href="/api/backup.json" download>${ico('download')} Descargar respaldo completo</a>
+        <a class="btn" href="/api/export.csv" download>${ico('file')} Exportar CSV</a>
+        <button class="btn" data-action="import">${ico('upload')} Importar CSV</button>
+        <button class="btn" data-action="demo">${ico('spark')} Cargar datos de ejemplo</button>
+      </div>
+      <div class="danger-zone"><div><strong>Borrar todos los datos</strong><p class="small muted">Elimina movimientos, cuentas, planes y listas. No se puede deshacer.</p></div>
+        <button class="btn danger" data-action="reset">${ico('trash')} Borrar todo</button></div>
+      ${S.cloud ? `<button class="btn ghost" data-action="logout">${ico('logout')} Cerrar sesión</button>` : ''}`, '')}
   </div>`;
 }
 
-const VIEWS = { inicio: viewInicio, movimientos: viewMovimientos, resumen: viewResumen, plan: viewPlan, listas: viewListas, asistente: viewAsistente, ajustes: viewAjustes };
+const VIEWS = { inicio: viewInicio, movimientos: viewMovimientos, plan: viewPlan, mas: viewMas, listas: viewListas, asistente: viewAsistente, ajustes: viewAjustes };
+
+const navTarget = () => (MORE_VIEWS.has(ui.view) ? 'mas' : ui.view);
 
 function navHtml() {
-  const item = ([v, icon, label, desk]) => {
-    const active = ui.view === v;
-    return `<button class="${desk ? 'desk' : ''}" data-action="go" data-view="${v}" aria-label="${label}" ${active ? 'aria-current="page"' : ''}><span class="ico">${navIco(icon, active)}</span><span class="nav-lbl">${label}</span></button>`;
+  const current = navTarget();
+  const item = ([v, icon, label, action]) => {
+    if (action) return `<button class="nav-add" data-action="${action}" aria-label="Registrar movimiento"><span class="ico">${ico(icon)}</span><span class="nav-lbl">${label}</span></button>`;
+    const active = current === v;
+    return `<button data-action="go" data-view="${v}" ${active ? 'aria-current="page"' : ''}><span class="ico">${ico(icon)}</span><span class="nav-lbl">${label}</span></button>`;
   };
   return `${brandHtml()}<span class="nav-pill" aria-hidden="true"></span>${NAV.map(item).join('')}`;
 }
@@ -1396,8 +1643,7 @@ function navHtml() {
 function syncNavPill() {
   const pill = $('#nav .nav-pill');
   if (!pill) return;
-  const mobileTabs = NAV.filter(([, , , desk]) => !desk).map(([v]) => v);
-  const idx = mobileTabs.indexOf(ui.view);
+  const idx = NAV.findIndex(([v]) => v === navTarget());
   if (idx < 0) { pill.style.opacity = '0'; return; }
   pill.style.opacity = '1';
   const prev = ui.prevNavIdx;
@@ -1413,12 +1659,26 @@ function syncNavPill() {
 
 let renderedView;
 
+/** Después de pintar: cifras animadas, gráfico, búsqueda de «Más» y llegada escalonada al cambiar de pantalla. */
+function afterRender(main, changed) {
+  hydrateFlows(main);
+  drawTrend();
+  if ($('#more-list')) {
+    moreNodes = null;
+    autoAnimate($('#more-list'), { duration: reducedMotion.matches ? 0 : 200 });
+  }
+  if (!changed) return;
+  motion(main, { opacity: [0, 1], y: [12, 0] }, { duration: 0.26, ease: [0.2, 0.8, 0.2, 1] });
+  const items = [...main.querySelectorAll('.grid > *, .plan-cards > *, .group > .tx, .more-item, .settings-card')].slice(0, 14);
+  motion(items, { opacity: [0, 1], y: [12, 0] }, { delay: stagger(0.04), duration: 0.22, ease: [0.2, 0.8, 0.2, 1] });
+  main.querySelectorAll('.usage > span, .hbar .fill').forEach((bar) => bar.classList.add('grow-in'));
+}
+
 function render() {
   document.body.classList.toggle('shared', !!sharedCode);
-  const fab = $('#fab-add');
+  document.body.classList.remove('logged-out');
   if (sharedCode) {
-    if (fab) fab.hidden = true;
-    $('#main').innerHTML = ui.list ? viewLista() : '<p class="empty">Lista no encontrada.</p>';
+    $('#main').innerHTML = ui.list ? viewLista() : `<div class="card">${emptyState({ title: 'No encontramos esa lista', body: 'Revisa el enlace o pide uno nuevo a quien la compartió.' }, { icon: 'users' })}</div>`;
     enhanceControls($('#main'));
     return;
   }
@@ -1428,29 +1688,33 @@ function render() {
   if (ui.trDetailId && !detailTr) ui.trDetailId = null;
   const isSubview = !!(detailTx || detailTr || ui.view === 'asistente');
   document.body.classList.toggle('subview', isSubview);
-  if (fab) {
-    if (!fab.innerHTML) fab.innerHTML = ico('plus');
-    const onPlan = ui.view === 'plan' && ui.planTab !== 'recurrentes';
-    fab.hidden = isSubview || (ui.view !== 'inicio' && (!onPlan || !(S.plans?.length || Object.keys(S.budgets).length)));
-    fab.dataset.action = onPlan ? 'plan-create' : 'capture';
-    fab.setAttribute('aria-label', onPlan ? 'Crear plan' : 'Registrar movimiento');
-  }
   $('#nav').innerHTML = navHtml();
   syncNavPill();
   const main = $('#main');
-  main.innerHTML = detailTx ? viewTxDetail(detailTx) : detailTr ? viewTransferDetail(detailTr) : VIEWS[ui.view]();
+  main.innerHTML = detailTx ? viewTxDetail(detailTx) : detailTr ? viewTransferDetail(detailTr) : (VIEWS[ui.view] || viewInicio)();
   enhanceControls(main);
-  const nextView = detailTx ? `tx:${detailTx.id}` : detailTr ? `tr:${detailTr.id}` : ui.view === 'listas' && ui.list ? `lista:${ui.list.code}` : ui.view;
-  if (nextView !== renderedView) {
-    main.classList.remove('view-slide-up');
-    if (renderedView) {
-      void main.offsetWidth;
-      main.classList.add('view-slide-up');
+  const nextView = detailTx ? `tx:${detailTx.id}` : detailTr ? `tr:${detailTr.id}` : ui.view === 'listas' && ui.list ? `lista:${ui.list.code}` : `${ui.view}:${ui.view === 'plan' ? ui.planTab : ''}`;
+  const changed = Boolean(renderedView) && nextView !== renderedView;
+  renderedView = nextView;
+  afterRender(main, changed);
+  if (ui.scrollTo) {
+    const target = document.getElementById(ui.scrollTo);
+    ui.scrollTo = null;
+    if (target) {
+      target.scrollIntoView({ behavior: reducedMotion.matches ? 'auto' : 'smooth', block: 'start' });
+      target.focus({ preventScroll: true });
     }
-    renderedView = nextView;
   }
   const chat = $('#chat');
   if (chat) chat.scrollTop = chat.scrollHeight;
+}
+
+/** Abre una hoja con un resorte; si ya está abierta, solo anima el contenido nuevo. */
+function openSheet(sheet) {
+  if (!sheet.open) {
+    sheet.showModal();
+    riseSheet(sheet);
+  }
 }
 
 function showDialog(view = '', animate = true) {
@@ -1459,19 +1723,21 @@ function showDialog(view = '', animate = true) {
   d.setAttribute('aria-labelledby', 'dialog-title');
   d.scrollTop = 0;
   enhanceControls(d);
-  if (!d.open) d.showModal();
-  else if (animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    d.getAnimations().filter((a) => !a.effect?.pseudoElement).forEach((a) => a.cancel());
-    d.animate([{ transform: 'translateY(100%)' }, { transform: 'translateY(0)' }],
-      { duration: 310, easing: 'cubic-bezier(.2,.75,.25,1)' });
-  }
-  $('[autofocus], .register-subhead button, .tx-form-head button, [data-action="capture"]', d)?.focus({ preventScroll: true });
+  if (!d.open) openSheet(d);
+  else if (animate) motion([...d.children], { opacity: [0, 1], y: [12, 0] }, { duration: 0.22, ease: [0.2, 0.8, 0.2, 1] });
+  hydrateFlows(d);
+  ($('[autofocus]', d) || $('.register-subhead button, .tx-form-head button, [data-action="capture"]', d))?.focus({ preventScroll: true });
 }
 
 function updatePlanSave(form) {
   const fields = form.elements;
   const complete = fields.kind.value === 'limit' ? fields.category.value : fields.name.value.trim();
-  $('button[type="submit"]', form).disabled = Boolean(form.dataset.saving) || !complete || !fields.amount.validity.valid;
+  const button = $('button[type="submit"]', form);
+  const amount = fields.amount.value !== '' && fields.amount.validity.valid;
+  button.disabled = Boolean(form.dataset.saving) || !complete || !amount;
+  // El botón dice qué falta en vez de quedar gris sin explicación
+  button.textContent = amount && complete ? 'Guardar' : !amount ? T.saveNeedsAmount
+    : fields.kind.value === 'limit' ? 'Elige la categoría para guardar' : 'Escribe el nombre para guardar';
 }
 
 async function saveSheetForm(form, save, after) {
@@ -1514,7 +1780,7 @@ function updateSelectButton(select) {
   const option = select.selectedOptions[0];
   const label = selectLabel(select);
   const category = (select.name || select.dataset.f) === 'category';
-  const shown = category && !select.value ? 'Seleccionar categoría' : option?.label || 'Seleccionar';
+  const shown = option?.label || (category ? 'Seleccionar categoría' : 'Seleccionar');
   const symbol = select.closest('.tx-form-main') && /^[A-Z]{3}$/.test(select.value)
     ? new Intl.NumberFormat('es-CO', { style: 'currency', currency: select.value, currencyDisplay: 'narrowSymbol' })
         .formatToParts(0).find((item) => item.type === 'currency')?.value : '';
@@ -1581,7 +1847,7 @@ function chooseOption(select) {
     ${category ? `<footer class="panel-footer"><button class="btn ghost block create-category" type="button" data-action="category-new" data-from-options="1">${ico('plus')} Nueva categoría</button></footer>` : ''}
   </section>`;
   renderOptions();
-  sheet.showModal();
+  openSheet(sheet);
 }
 
 function renderOptions(q = '') {
@@ -1645,7 +1911,7 @@ function openCategory(select = null) {
     <footer class="panel-footer"><p class="form-error" role="alert"></p><button class="btn primary block" type="submit">Guardar</button></footer>
   </form>`;
   enhanceControls(sheet);
-  sheet.showModal();
+  openSheet(sheet);
 }
 
 function renderAppearance() {
@@ -1666,14 +1932,15 @@ function renderAppearance() {
 
 function openFormDialog(title, formName, fields, submitLabel, backToRegister = false) {
   const dialog = $('#dialog');
-  dialog.innerHTML = `<form data-form="${formName}">
-    <h2 id="dialog-title">${title}</h2>
+  dialog.innerHTML = `<form data-form="${formName}" class="sheet-form">
+    <div class="sheet-head"><h2 id="dialog-title">${title}</h2>
+      <button type="button" class="btn icon" data-action="close" aria-label="Cerrar">${ico('close')}</button></div>
     ${fields}
+    <p class="form-error" role="alert"></p>
     <div class="foot">
-      <button type="button" class="btn" data-action="${backToRegister ? 'capture' : 'close'}">${backToRegister ? 'Volver' : 'Cancelar'}</button>
+      <button type="button" class="btn ghost" data-action="${backToRegister ? 'capture' : 'close'}">${backToRegister ? 'Volver' : 'Cancelar'}</button>
       <button type="submit" class="btn primary">${submitLabel}</button>
     </div>
-    ${backToRegister ? '<p class="form-error" role="alert"></p>' : ''}
   </form>`;
   showDialog(backToRegister ? 'capture' : '');
 }
@@ -1692,7 +1959,7 @@ function openTxDialog(t, type = 'expense') {
       <div class="tx-form-main">
         <select name="currency" aria-label="Moneda">${SEL}${currencyOpts(t.currency)}</select>
         <input name="amount" class="num" type="text" inputmode="decimal" lang="es-CO" data-grouped-amount autocomplete="off"
-          value="${esc(formatSavedAmount(t.amount))}" placeholder="0" aria-label="Monto" required>
+          value="${esc(formatSavedAmount(t.amount))}" placeholder="0" aria-label="Monto" required ${isNew ? 'autofocus' : ''}>
       </div>
       <input type="hidden" name="date" data-sheet-date value="${esc(t.date)}">
       <div class="tx-form-fields">
@@ -1714,9 +1981,12 @@ function openTxDialog(t, type = 'expense') {
       ${!isNew && t.currency !== base() ? `<p class="small muted">Equivalencia registrada: ${money(t.amountBase)}.</p>` : ''}
     </div>
     <div class="tx-form-footer">
-      ${isNew ? '<label class="tx-save-another">Guardar y agregar otro <input name="repeat" type="checkbox" role="switch"></label>' : '<button type="button" class="btn danger" data-action="tx-del">Eliminar</button>'}
+      ${isNew ? '<label class="tx-save-another switch"><span>Guardar y agregar otro</span><input name="repeat" type="checkbox" role="switch"></label>' : ''}
       <p class="form-error" role="alert"></p>
-      <button type="submit" class="btn primary block" ${isNew ? 'disabled' : ''}>Guardar</button>
+      <div class="tx-footer-actions">
+        ${isNew ? '' : `<button type="button" class="btn ghost danger" data-action="tx-del" data-id="${esc(t.id)}">${ico('trash')} Eliminar</button>`}
+        <button type="submit" class="btn primary block" data-ready-label="${isNew ? (t.type === 'income' ? 'Guardar ingreso' : 'Guardar gasto') : 'Guardar cambios'}" ${isNew ? 'disabled' : ''}>${isNew ? T.saveNeedsAmount : 'Guardar cambios'}</button>
+      </div>
     </div>
   </form>`;
   showDialog('transaction');
@@ -1746,6 +2016,22 @@ function renderDatePicker(focus) {
   const dateButton = (date, label, cls) => `<button type="button" class="${cls}" data-action="date-select" data-date="${date}" aria-pressed="${date === selected}" ${cls === 'date-day' ? `aria-label="${esc(fullDateLabel(date))}"` : ''}>${label}</button>`;
   const now = today();
   const recurringDay = dateTarget?.dataset.creditDay;
+  if (recurringDay) {
+    // Corte y pago se repiten cada mes: basta con una cuadrícula del 1 al 31
+    const day = Number(selected.slice(-2));
+    picker.innerHTML = `<h2 id="date-title">${esc(recurringDay)}</h2>
+      <p class="muted small credit-date-note">Elige el día del mes. Si un mes tiene menos días, usamos el último.</p>
+      <div class="day-grid" role="group" aria-label="${esc(recurringDay)}">
+        ${Array.from({ length: 31 }, (_, i) => `<button type="button" class="date-day" data-action="date-select" data-date="${month}-${pad(i + 1)}"
+          aria-pressed="${i + 1 === day}" aria-label="Día ${i + 1}">${i + 1}</button>`).join('')}
+      </div>
+      <div class="date-footer">
+        <button type="button" class="btn ghost" data-action="date-cancel">Cancelar</button>
+        <button type="button" class="btn primary" data-action="date-confirm">Elegir día ${day}</button>
+      </div>`;
+    if (focus) $(focus, picker)?.focus();
+    return;
+  }
   picker.innerHTML = `<h2 id="date-title">${recurringDay ? esc(recurringDay) : 'Seleccionar fecha'}</h2>
     <div class="date-current">
       ${step('date-step-day', -1, 'Día anterior')}
@@ -1808,7 +2094,7 @@ function openCreditEditor(card) {
     <label>Banco<input name="issuer" maxlength="40" placeholder="Ej. Bancolombia" value="${esc(card?.issuer)}" required></label>
     <label>Últimos 4 dígitos (opcional)<input name="last4" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="1234"
       value="${esc(card?.last4)}" title="Los 4 dígitos finales de la tarjeta"></label>
-    <p class="full-field small muted">Con los últimos 4 dígitos, Bolsillo reconoce la tarjeta en las notificaciones del banco.</p>
+    <p class="full-field field-help">Con los últimos 4 dígitos, Bolsillo reconoce la tarjeta en las notificaciones del banco.</p>
     ${card ? `<div class="full-field muted small">Moneda: ${esc(card.currency)}</div>`
       : `<label>Moneda<select name="currency">${SEL}${currencyOpts(base())}</select></label>`}
     ${creditAmountInput('Cupo total', 'limit', config?.limit ?? '', true)}
@@ -1818,50 +2104,62 @@ function openCreditEditor(card) {
     <div class="credit-day-field"><span>Día límite de pago</span>
       <input type="hidden" name="payDay" data-credit-day="Día límite de pago" value="${config?.payDay ?? ''}"></div>
     <label>Avisar desde (días antes)<input name="remindDays" type="number" min="0" max="30" inputmode="numeric" value="${config?.remindDays ?? 3}" required></label>
-    ${config && S.accounts.length > 1 ? `<button type="button" class="btn danger full-field credit-delete" data-action="credit-del" data-id="${esc(card.id)}"
-      ${card.creditStatus?.debt ? 'disabled aria-describedby="credit-delete-note"' : ''}>${ico('trash')} Eliminar tarjeta</button>
-      ${card.creditStatus?.debt ? `<p class="full-field small muted" id="credit-delete-note">Para eliminarla, primero registra el abono de la deuda (${safeMoney(card.creditStatus.debt, card.currency)}).</p>` : ''}` : ''}
+    ${config && S.accounts.length > 1 ? `<div class="full-field danger-zone"><div><strong>Eliminar tarjeta</strong>
+      <p class="small muted" id="credit-delete-note">${card.creditStatus?.debt ? `Primero registra el abono de la deuda (${safeMoney(card.creditStatus.debt, card.currency)}).` : 'Sus compras se conservan sin cuenta.'}</p></div>
+      <button type="button" class="btn danger credit-delete" data-action="credit-del" data-id="${esc(card.id)}" aria-describedby="credit-delete-note"
+      ${card.creditStatus?.debt ? 'disabled' : ''}>${ico('trash')} ${card.creditStatus?.debt ? 'Tiene deuda' : 'Eliminar'}</button></div>` : ''}
     `, 'Guardar tarjeta');
 }
 
 function openCreditDetail(card) {
+  if (!card?.creditStatus) throw new Error(T.reloadCard);
   const { credit, creditStatus: status } = card;
   const statement = status.statement;
   const amount = (n) => safeMoney(n, card.currency);
-  const date = (value) => esc(fullDateLabel(value));
+  const date = (value) => esc(niceDate(value));
   const id = esc(card.id);
-  const usage = Math.round(status.debt / credit.limit * 100);
-  $('#dialog').innerHTML = `<div class="sheet-head"><div><p class="small muted">Tarjeta de crédito ${card.issuer ? '· ' + esc(card.issuer) : ''}</p>
+  const usage = credit.limit ? status.debt / credit.limit * 100 : 0;
+  const [stateLabel] = creditState(card);
+  const statementChip = !statement ? '' : statement.pending === 0 ? statusChip('Cubierto', 'good', 'success')
+    : statement.daysLeft < 0 ? statusChip('Vencido', 'bad', 'error')
+      : statement.daysLeft <= credit.remindDays ? statusChip(statement.daysLeft === 0 ? 'Vence hoy' : `Vence en ${T.plural(statement.daysLeft, 'día', 'días')}`, 'warn', 'clock')
+        : statusChip('Pendiente', 'info', 'clock');
+  $('#dialog').innerHTML = `<div class="sheet-head"><div><p class="small muted">Tarjeta de crédito${card.issuer ? ' · ' + esc(card.issuer) : ''}${card.last4 ? ` · •••• ${esc(card.last4)}` : ''}</p>
     <h2 id="dialog-title">${esc(card.name)}</h2></div>
     <button type="button" class="btn icon" data-action="close" aria-label="Cerrar tarjeta" autofocus>${ico('close')}</button></div>
     <div class="credit-detail">
-      <section class="credit-available">
-        <div class="small">Cupo disponible</div><strong class="num">${amount(status.available)}</strong>
-        <div class="plan-progress ${status.overLimit ? 'over' : ''}"><progress aria-label="Cupo utilizado" max="100" value="${Math.min(100, usage)}"></progress></div>
-        <div class="row between small"><span>Deuda actual <b>${amount(status.debt)}</b></span><span>Cupo total <b>${amount(credit.limit)}</b></span></div>
-        ${status.overLimit ? `<div class="credit-over-badge small" role="status">Sobrecupo <b>${amount(status.overLimit)}</b></div>` : ''}
-        ${status.surplus ? `<div class="small">Saldo a favor <b>${amount(status.surplus)}</b></div>` : ''}
+      <section class="credit-available" aria-label="Cupo de ${esc(card.name)}: ${esc(stateLabel)}">
+        <div class="row between"><span class="small">Cupo disponible</span>${creditChip(card)}</div>
+        ${flow(status.available, { key: `cupo:${card.id}`, currency: card.currency, cls: 'credit-value' })}
+        ${usageBar(usage, 'Cupo usado')}
+        <div class="row between small credit-figures"><span>Deuda <b class="num">${amount(status.debt)}</b></span><span>Cupo <b class="num">${amount(credit.limit)}</b></span></div>
+        ${status.overLimit ? `<p class="inline-alert bad">${ico('error')}<span>Sobrecupo de <b>${amount(status.overLimit)}</b>. Registra un abono para volver a tener cupo.</span></p>` : ''}
+        ${status.surplus ? `<p class="inline-note good">${ico('success')}<span>Saldo a favor de <b>${amount(status.surplus)}</b>.</span></p>` : ''}
       </section>
-      <div class="credit-cycle small"><span>Próximo corte previsto <strong>${date(status.nextCut)}</strong></span>
-        <span>Pago habitual <strong>Día ${credit.payDay}</strong></span></div>
-      <section class="card credit-statement">
-        <div class="row between"><h3>Extracto vigente</h3>${statement ? `<span class="chip">${statement.pending === 0 ? 'Cubierto' : statement.daysLeft < 0 ? 'Vencido' : 'Pendiente'}</span>` : ''}</div>
-        ${statement ? `<div class="credit-statement-dates small muted">Corte ${date(statement.cutDate)} · Vence ${date(statement.dueDate)}</div>
+      <div class="credit-cycle small"><span>Próximo corte<strong>${date(status.nextCut)}</strong></span>
+        <span>Pago habitual<strong>Día ${credit.payDay} de cada mes</strong></span></div>
+      <section class="credit-statement">
+        <div class="row between"><h3>Extracto</h3>${statementChip}</div>
+        ${statement ? `<p class="credit-statement-dates small muted">Corte ${date(statement.cutDate)} · Vence ${date(statement.dueDate)}</p>
           <dl class="credit-statement-values">
-            <div><dt>Total del extracto</dt><dd>${amount(statement.total)}</dd></div>
-            <div><dt>Abonos aplicados</dt><dd>${amount(statement.paid)}</dd></div>
-            <div class="credit-pending"><dt>Pendiente</dt><dd>${amount(statement.pending)}</dd></div>
-            ${statement.minimumPending === null ? '' : `<div><dt>Mínimo pendiente</dt><dd>${amount(statement.minimumPending)}</dd></div>`}
-          </dl>` : '<p class="small muted">Confirma el extracto de tu banco para activar el recordatorio con el monto a pagar.</p>'}
+            <div><dt>Total</dt><dd class="num">${amount(statement.total)}</dd></div>
+            <div><dt>Abonado</dt><dd class="num">${amount(statement.paid)}</dd></div>
+            <div class="credit-pending"><dt>Pendiente</dt><dd class="num">${amount(statement.pending)}</dd></div>
+            ${statement.minimumPending === null ? '' : `<div><dt>Mínimo pendiente</dt><dd class="num">${amount(statement.minimumPending)}</dd></div>`}
+          </dl>` : `<p class="inline-note">${ico('receipt')}<span>Confirma el extracto de tu banco y te recordaremos cuánto y cuándo pagar.</span></p>`}
+        ${statement && status.lastCut > statement.cutDate ? `<p class="inline-alert info">${ico('bell')}<span>Ya pasó un corte nuevo (${date(status.lastCut)}). Confirma ese extracto para mantener el recordatorio al día.</span></p>` : ''}
         <div class="row credit-actions">
-          <button type="button" class="btn ghost small" data-action="credit-statement" data-id="${id}">${statement ? 'Editar extracto' : 'Confirmar extracto'}</button>
-          ${statement && status.lastCut > statement.cutDate ? `<button type="button" class="btn ghost small" data-action="credit-statement" data-id="${id}" data-fresh="true">Nuevo extracto</button>` : ''}
+          ${statement && status.lastCut > statement.cutDate
+            ? `<button type="button" class="btn small primary" data-action="credit-statement" data-id="${id}" data-fresh="true">Confirmar extracto nuevo</button>
+               <button type="button" class="btn small ghost" data-action="credit-statement" data-id="${id}">Editar el anterior</button>`
+            : `<button type="button" class="btn small" data-action="credit-statement" data-id="${id}">${statement ? 'Editar extracto' : 'Confirmar extracto'}</button>`}
         </div>
       </section>
-      <div class="row credit-actions">
-        <button type="button" class="btn primary" data-action="credit-payment" data-id="${id}" ${cashAccounts().length ? '' : 'disabled'}>Registrar abono</button>
-        <button type="button" class="btn" data-action="credit-edit" data-id="${id}">Editar tarjeta</button>
+      <div class="sheet-actions">
+        <button type="button" class="btn primary" data-action="credit-payment" data-id="${id}" ${cashAccounts().length ? '' : 'disabled aria-describedby="payment-note"'}>${ico('handCoins')} Registrar abono</button>
+        <button type="button" class="btn" data-action="credit-edit" data-id="${id}">${ico('pencil')} Editar</button>
       </div>
+      ${cashAccounts().length ? '' : '<p class="small muted" id="payment-note">Para registrar un abono, primero agrega la cuenta desde la que pagas.</p>'}
     </div>`;
   showDialog('credit');
 }
@@ -1870,7 +2168,7 @@ function openCreditStatement(card, fresh) {
   const status = card.creditStatus;
   const statement = !fresh && status.statement;
   creditForm(statement ? 'Editar extracto' : 'Confirmar extracto', 'credit-statement', card, `
-    <p class="full-field small muted">Usa el corte, la fecha límite y el valor original del extracto del banco. Bolsillo resta los abonos registrados después del corte.</p>
+    <p class="full-field inline-note">${ico('receipt')}<span>Copia el corte, la fecha límite y el total del extracto del banco. Bolsillo resta los abonos que registres después del corte.</span></p>
     <label>Fecha de corte<input type="date" name="cutDate" value="${esc(statement?.cutDate || status.lastCut)}" required></label>
     <label>Fecha límite de pago<input type="date" name="dueDate" value="${esc(statement?.dueDate || status.suggestedPayment)}" required></label>
     ${creditAmountInput('Total del extracto', 'total', statement ? statement.total : '', true)}
@@ -1881,16 +2179,16 @@ function openCreditStatement(card, fresh) {
 
 function openCreditPayment(card) {
   creditForm('Registrar abono', 'credit-payment', card, `
-    <p class="full-field small muted">Registra un pago que ya hiciste a <strong>${esc(card.name)}</strong>.</p>
+    <p class="full-field inline-note">${ico('handCoins')}<span>Registra un pago que ya hiciste a <strong>${esc(card.name)}</strong>${card.creditStatus?.statement?.pending ? `. Pendiente del extracto: <strong>${safeMoney(card.creditStatus.statement.pending, card.currency)}</strong>` : ''}.</span></p>
     <label>Desde<select name="fromAccountId" required>${sourceOptionPrompt}${accountOpts(S.settings.defaultAccountId, cashAccounts())}</select></label>
-    ${creditAmountInput(`Monto en ${esc(card.currency)}`, 'amount', '', true)}
+    ${creditAmountInput(`Monto en ${esc(card.currency)}`, 'amount', card.creditStatus?.statement?.pending || '', true)}
     <label>Fecha<input type="date" name="date" value="${today()}" required></label>
     `, 'Guardar abono');
 }
 
 function updateCreditCard(card, open) {
   if (card?.type !== 'credito' || !card.credit || !card.creditStatus) {
-    throw new Error('El servidor no devolvió una tarjeta de crédito. Reinícialo y vuelve a cargar Bolsillo.');
+    throw new Error(T.reloadCard);
   }
   const exists = accountById(card.id);
   S.accounts = exists ? S.accounts.map((a) => a.id === card.id ? card : a) : [...S.accounts, card];
@@ -1910,20 +2208,22 @@ function openAccountDialog(acc) {
   acc ||= { id: '', name: '', type: 'banco', currency: base(), balance: 0 };
   const isDef = !isNew && acc.id === S.settings.defaultAccountId;
   const d = $('#dialog');
-  d.innerHTML = `<form data-form="account" data-id="${esc(acc.id)}">
-    <h2 id="dialog-title">${isNew ? 'Nueva cuenta' : 'Editar cuenta'}</h2>
+  d.innerHTML = `<form data-form="account" class="sheet-form" data-id="${esc(acc.id)}">
+    <div class="sheet-head"><h2 id="dialog-title">${isNew ? 'Nueva cuenta' : 'Editar cuenta'}</h2>
+      <button type="button" class="btn icon" data-action="close" aria-label="Cerrar">${ico('close')}</button></div>
     <div class="fields dialog-fields">
       <label class="full-field">Nombre<input name="name" value="${esc(acc.name)}" placeholder="Bancolombia, Nequi, Efectivo…" required maxlength="40"></label>
       <label>Tipo<select name="type">${SEL}${opts(Object.entries(ACCOUNT_TYPES).filter(([k]) => k !== 'credito').map(([k, [l]]) => [k, l]), acc.type)}</select></label>
       <label>Moneda<select name="currency" ${isNew ? '' : 'disabled'}>${SEL}${opts(S.currencies, acc.currency)}</select></label>
       <label class="full-field">Saldo actual (${esc(acc.currency)})<input name="balance" type="number" step="any" inputmode="decimal" value="${acc.balance}" required></label>
     </div>
-    <label class="check" style="margin-top:12px"><input type="checkbox" name="isDefault" ${isDef ? 'checked' : ''}> Usar como cuenta predeterminada</label>
+    <label class="switch"><span>Usar como cuenta predeterminada<small>Se usa cuando un movimiento no dice de qué cuenta sale</small></span><input type="checkbox" role="switch" name="isDefault" ${isDef ? 'checked' : ''}></label>
     ${canConfigureCredit(acc) ? `<button type="button" class="btn ghost credit-convert" data-action="credit-edit" data-id="${esc(acc.id)}">${ico('card')} Configurar como tarjeta de crédito</button>` : ''}
+    <p class="form-error" role="alert"></p>
     <div class="foot">
-      ${!isNew && S.accounts.length > 1 ? '<button type="button" class="btn danger" data-action="acc-del" style="margin-right:auto">Eliminar</button>' : ''}
-      <button type="button" class="btn" data-action="close">Cancelar</button>
-      <button class="btn primary">Guardar</button>
+      ${!isNew && S.accounts.length > 1 ? `<button type="button" class="btn ghost danger foot-start" data-action="acc-del">${ico('trash')} Eliminar</button>` : ''}
+      <button type="button" class="btn ghost" data-action="close">Cancelar</button>
+      <button class="btn primary">${isNew ? 'Crear cuenta' : 'Guardar cambios'}</button>
     </div>
   </form>`;
   showDialog();
@@ -1934,7 +2234,7 @@ function openAccountDialog(acc) {
 let recognition = null;
 function toggleMic() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) return toast('Tu navegador no permite dictado. Prueba con Chrome, Edge o Safari.');
+  if (!SR) return setCaptureError(T.micUnsupported);
   if (ui.listening) return recognition.stop();
   recognition = new SR();
   recognition.lang = 'es-CO';
@@ -1946,7 +2246,7 @@ function toggleMic() {
     const box = $('#capture');
     if (box) ui.captureText = box.value = (start ? start + ' ' : '') + text;
   };
-  recognition.onerror = (e) => { if (e.error !== 'aborted' && e.error !== 'no-speech') toast(e.error === 'not-allowed' ? 'Permite el acceso al micrófono para dictar.' : 'No pude escucharte, intenta de nuevo.'); };
+  recognition.onerror = (e) => { if (e.error !== 'aborted' && e.error !== 'no-speech') setCaptureError(e.error === 'not-allowed' ? T.micDenied : T.micFailed); };
   recognition.onend = () => {
     ui.listening = false;
     setMic();
@@ -1961,7 +2261,8 @@ function setMic() {
   if (!b) return;
   b.classList.toggle('rec', ui.listening);
   b.setAttribute('aria-label', ui.listening ? 'Detener dictado' : 'Dictar por voz');
-  b.innerHTML = ico('mic');
+  b.setAttribute('aria-pressed', String(ui.listening));
+  b.innerHTML = `${ico('mic')}<span>${ui.listening ? 'Escuchando…' : 'Dictar'}</span>`;
 }
 
 let captureSource = 'manual';
@@ -1969,19 +2270,26 @@ async function analyze(source = 'manual') {
   const box = $('#capture');
   if (!box) return;
   const text = box.value.trim();
-  if (!text) return toast('Escribe o dicta un movimiento primero.');
+  setCaptureError('');
+  if (!text) { setCaptureError(T.captureEmpty); box.focus(); return; }
   captureSource = source;
   const btn = $('#analyze');
   btn.disabled = true;
-  btn.textContent = 'Analizando…';
+  btn.classList.add('is-busy');
+  btn.textContent = T.analyzing;
   try {
     const out = await api('/api/parse', { method: 'POST', body: { text } });
     if ($('#capture') !== box || !$('#dialog').open) return;
-    ui.preview = out.items;
+    ui.preview = out.items.length ? out.items : null;
     ui.engine = out.engine;
-    if (out.warning) toast(out.warning);
+    if (!out.items.length) { setCaptureError(T.captureNothing); renderPreview(false); return; }
+    if (out.warning) notify(out.warning, { type: 'info' });
     renderPreview(false);
-  } finally { btn.disabled = false; btn.textContent = 'Analizar'; }
+    $('#capture-steps').innerHTML = captureSteps(2);
+    motion($$('#preview .preview-item'), { opacity: [0, 1], y: [12, 0] }, { delay: stagger(0.04), duration: 0.22 });
+  } catch (e) {
+    if ($('#capture') === box) setCaptureError(e.message); else throw e;
+  } finally { btn.disabled = false; btn.classList.remove('is-busy'); btn.textContent = T.analyze; }
 }
 
 function syncPreview() {
@@ -1998,7 +2306,7 @@ async function ask(question) {
     role: m.role === 'bot' ? 'assistant' : 'user', text: m.text,
   }));
   ui.asking = true;
-  const reply = { role: 'bot', text: S.aiProvider ? `Esperando a ${S.aiProvider}…` : 'Pensando…' };
+  const reply = { role: 'bot', text: S.aiProvider ? `Esperando a ${S.aiProvider}…` : 'Pensando…', pending: true };
   ui.chat.push({ role: 'user', text: question }, reply);
   render();
   try {
@@ -2008,9 +2316,10 @@ async function ask(question) {
     reply.warning = out.warning;
     reply.draft = out.draft;
     reply.completed = true;
-  } catch (e) { reply.text = 'No pude responder: ' + e.message; }
+  } catch (e) { reply.text = `No pude responder. ${e.message}`; reply.failed = true; }
   finally {
     ui.asking = false;
+    reply.pending = false;
     if (S && ui.view === 'asistente') {
       const input = $('[data-form="ask"] input');
       const draft = input?.value;
@@ -2041,7 +2350,7 @@ async function chatDecision(el) {
     if (S && ui.view === 'asistente') render();
   }
   if (message.draftStatus === 'saved') {
-    try { await reload(); } catch (error) { toast(error.message); }
+    try { await reload(); } catch (error) { notify(error.message, { type: 'error' }); }
   }
 }
 
@@ -2051,19 +2360,71 @@ async function openList(code) {
 }
 const listApi = async (path, o) => { ui.list = { ...(await api(`/api/lists/${ui.list.code}${path}`, o)), baseCurrency: ui.list.baseCurrency, cloud: ui.list.cloud }; if (!sharedCode) S = await api('/api/state'); render(); };
 
+// ---------- Deshacer ----------
+
+/** Copia lo necesario para volver a crear un movimiento borrado. */
+const txPayload = (t) => ({ type: t.type, amount: t.amount, currency: t.currency, accountId: t.accountId ?? null, description: t.description,
+  note: t.note || '', category: t.category, date: t.date, tags: t.tags, source: t.source });
+const trPayload = (tr) => ({ fromAccountId: tr.fromAccountId, toAccountId: tr.toAccountId, amount: tr.amount, currency: tr.fromCurrency,
+  description: tr.description, date: tr.date, ...(tr.kind === 'creditPayment' ? { creditAction: 'payment' } : {}) });
+
+async function deleteTransaction(id) {
+  const t = S.transactions.find((x) => x.id === id);
+  if (!t) return;
+  await api('/api/transactions/' + id, { method: 'DELETE' });
+  if (ui.txDetailId === id) ui.txDetailId = null;
+  if ($('#dialog').open && $('[data-form="tx"]')?.dataset.id === id) $('#dialog').close();
+  await reload();
+  notify(T.txDeleted, { action: { label: T.undo, run: async () => {
+    await api('/api/transactions', { method: 'POST', body: txPayload(t) });
+    await reload();
+    notify(T.restored);
+  } } });
+}
+
+async function deleteTransfer(id) {
+  const tr = (S.transfers || []).find((x) => x.id === id);
+  if (!tr) return;
+  await api('/api/transfers/' + id, { method: 'DELETE' });
+  if (ui.trDetailId === id) ui.trDetailId = null;
+  await reload();
+  const restorable = accountById(tr.fromAccountId) && accountById(tr.toAccountId);
+  const payment = tr.kind === 'creditPayment';
+  notify(payment ? 'Abono eliminado' : T.transferDeleted, restorable ? { action: { label: T.undo, run: async () => {
+    await api('/api/transfers', { method: 'POST', body: trPayload(tr) });
+    await reload();
+    notify(payment ? 'Abono restaurado' : T.transferRestored);
+  } } } : {});
+}
+
+/** Deshace lo que se acaba de guardar desde Registrar (gastos, ingresos y transferencias). */
+async function undoSaved(saved) {
+  for (const item of [...saved].reverse()) {
+    await api(item.fromAccountId ? '/api/transfers/' + item.id : '/api/transactions/' + item.id, { method: 'DELETE' }).catch((e) => {
+      if (e.status !== 404) throw e;
+    });
+  }
+  await reload();
+}
+
 // ---------- Acciones ----------
 
 const actions = {
   go(el) {
-    if (ui.view !== el.dataset.view) ui.prevView = ui.view;
-    ui.view = el.dataset.view;
+    const view = el.dataset.view;
+    if (ui.view !== view) ui.prevView = ui.view;
+    ui.view = view;
     ui.txDetailId = null;
     ui.trDetailId = null;
     if (el.dataset.tab) ui.planTab = el.dataset.tab;
+    if (el.dataset.section) ui.scrollTo = el.dataset.section;
     if (ui.view !== 'listas') ui.list = null;
     if ($('#dialog').open) $('#dialog').close();
-    render(); $('#main').focus({ preventScroll: true }); scrollTo(0, 0);
+    if (!el.dataset.section) scrollTo(0, 0);
+    render();
+    if (!el.dataset.section) $('#main').focus({ preventScroll: true });
   },
+  'go-more'() { actions.go({ dataset: { view: 'mas' } }); },
   analyze: () => analyze('manual'),
   capture: openRegister,
   'capture-smart': openCapture,
@@ -2071,15 +2432,31 @@ const actions = {
     const box = $('#capture');
     if (!box) return;
     ui.captureText = box.value = el.dataset.text || '';
+    saveDraft();
+    setCaptureError('');
     box.focus();
   },
-  more: openMore,
+  async 'capture-undo'(el) {
+    el.disabled = true;
+    const saved = ui.lastSaved || [];
+    try { await undoSaved(saved); } finally { el.disabled = false; }
+    ui.lastSaved = null;
+    if ($('#dialog').open) $('#dialog').close();
+    notify(T.undone, { type: 'info' });
+  },
+  'capture-again'() {
+    ui.preview = null;
+    ui.captureText = '';
+    saveDraft();
+    openCapture();
+  },
   'plan-tab'(el) {
     ui.planTab = el.dataset.tab;
     render();
     const target = $(`[data-action="plan-tab"][data-tab="${ui.planTab}"]`) || $('[data-action="plan-tab"]');
     target?.focus({ preventScroll: true });
   },
+  'plan-back'() { ui.planTab = 'active'; render(); scrollTo(0, 0); },
   'plan-create': openPlanCreate,
   'plan-editor'(el) {
     const plan = el.dataset.id ? findPlan(el.dataset.id) : null;
@@ -2108,7 +2485,7 @@ const actions = {
       ${planDialogHeader('Agregar aporte', 'plan-detail', plan.id)}
       <div class="tx-form-body">
         ${planAmountField('Monto del aporte', '', plan.currency)}
-        <p class="muted small">El aporte actualiza el avance de la meta sin cambiar tus saldos.</p>
+        <p class="inline-note">${ico('piggy')}<span>El aporte suma al avance de «${esc(plan.name)}». Tus saldos no cambian.</span></p>
       </div>
       <div class="tx-form-footer"><p class="form-error" role="alert"></p><button type="submit" class="btn primary block">Guardar aporte</button></div>
     </form>`;
@@ -2116,18 +2493,27 @@ const actions = {
   },
   async 'plan-delete'(el) {
     const plan = findPlan(el.dataset.id);
-    if (!confirm('¿Eliminar este plan?')) return;
+    const copy = plan.kind === 'goal' ? T.confirm.goal(plan.name, plan.contributions.length) : T.confirm.plan(plan.category);
+    if (!(await askConfirm(copy))) return;
     el.disabled = true;
     try {
       const legacy = plan.id.startsWith('legacy:');
       await api(legacy ? '/api/plans/legacy' : '/api/plans/' + plan.id, { method: 'DELETE', body: legacy ? { category: plan.category } : undefined });
       $('#dialog').close();
       await reload();
-      toast('Plan eliminado');
+      toast(T.planDeleted);
     } finally { el.disabled = false; }
   },
   'filters-open': openFilters,
   'filters-clear'() { openFilters(null, emptyFilters()); },
+  'filters-reset'() { ui.filters = { ...emptyFilters() }; render(); $('#q')?.focus({ preventScroll: true }); },
+  'filter-remove'(el) {
+    const f = ui.filters;
+    const key = el.dataset.key;
+    if (key === 'range') { f.from = ''; f.to = ''; } else if (key === 'amount') { f.min = ''; f.max = ''; } else f[key] = '';
+    render();
+    ($('.active-filters .chip') || $('[data-action="filters-open"]'))?.focus({ preventScroll: true });
+  },
   'filter-choice'(el) {
     const group = el.closest('fieldset');
     const value = el.dataset.value;
@@ -2152,10 +2538,10 @@ const actions = {
     const { icon, color } = el.form.elements;
     appearanceDraft = { form: el.form, tab: 'icon', icon: icon.value, color: color.value, query: '' };
     $('#appearance-sheet').innerHTML = `<section class="sheet-panel">
-      <header class="sheet-head panel-head"><h2 id="appearance-title">Apariencia</h2>
-        <button type="button" class="btn icon" data-action="appearance-close" aria-label="Cerrar apariencia" autofocus>${ico('close')}</button></header>
+      <header class="sheet-head panel-head"><h2 id="appearance-title">Ícono y color</h2>
+        <button type="button" class="btn icon" data-action="appearance-close" aria-label="Cerrar" autofocus>${ico('close')}</button></header>
       <div class="appearance-preview" id="appearance-preview"></div>
-      <div class="appearance-tabs" role="group" aria-label="Apariencia de la categoría">
+      <div class="appearance-tabs seg wide" role="group" aria-label="Apariencia de la categoría">
         <button type="button" data-action="appearance-tab" data-tab="icon">Ícono</button>
         <button type="button" data-action="appearance-tab" data-tab="color">Color</button>
       </div>
@@ -2164,7 +2550,7 @@ const actions = {
       <footer class="panel-footer"><button type="button" class="btn primary block" data-action="appearance-apply">Aplicar</button></footer>
     </section>`;
     renderAppearance();
-    $('#appearance-sheet').showModal();
+    openSheet($('#appearance-sheet'));
   },
   'appearance-close'() { $('#appearance-sheet').close(); },
   'appearance-tab'(el) {
@@ -2180,13 +2566,13 @@ const actions = {
     const { form, icon, color } = appearanceDraft;
     form.elements.icon.value = icon;
     form.elements.color.value = color;
-    $('.category-preview', form).innerHTML = `${appearanceIcon(icon, color)} <span>Ícono y color</span>`;
+    $('.category-preview', form).innerHTML = `${appearanceIcon(icon, color)} <span>Cambiar ícono y color</span>`;
     $('#appearance-sheet').close();
   },
   mic: toggleMic,
   new: (el) => openTxDialog(null, el.dataset.type),
   'transfer-new'() {
-    if (S.accounts.length < 2) return toast('Crea otra cuenta para registrar una transferencia.');
+    if (S.accounts.length < 2) return notify('Crea otra cuenta para registrar una transferencia.', { type: 'info' });
     const fromId = S.settings.defaultAccountId;
     const toId = S.accounts.find((a) => a.id !== fromId)?.id;
     openFormDialog('Nueva transferencia', 'transfer', `<div class="fields dialog-fields">
@@ -2195,8 +2581,9 @@ const actions = {
       <label>Monto<input name="amount" type="number" step="any" min="0" inputmode="decimal" required></label>
       <label>Moneda<select name="currency">${SEL}${currencyOpts(accountById(fromId)?.currency || base())}</select></label>
       <label>Fecha<input name="date" type="date" value="${today()}" required></label>
-      <label>Descripción<input name="description" maxlength="120" placeholder="Opcional"></label>
-    </div>`, 'Guardar', true);
+      <label>Descripción <span class="optional">(opcional)</span><input name="description" maxlength="120" placeholder="Ahorro del mes"></label>
+    </div>
+    <p class="inline-note">${ico('transfer')}<span>Una transferencia mueve saldo entre tus cuentas. No cuenta como gasto ni como ingreso.</span></p>`, 'Guardar transferencia', true);
   },
   'date-open'(el) {
     dateTarget = el.previousElementSibling;
@@ -2204,7 +2591,7 @@ const actions = {
     dateSelection = { selected, month: selected.slice(0, 7) };
     renderDatePicker();
     const picker = $('#date-picker');
-    picker.showModal();
+    openSheet(picker);
     $('.date-day[aria-pressed="true"]', picker)?.focus();
   },
   'date-select'(el) {
@@ -2229,17 +2616,8 @@ const actions = {
   'detail-hide'() { ui.hideDetailAmount = !ui.hideDetailAmount; render(); },
   edit(el) { openTxDialog(S.transactions.find((t) => t.id === el.dataset.id)); },
   close() { $('#dialog').close(); },
-  async 'tx-del'(el) {
-    await api('/api/transactions/' + el.closest('form').dataset.id, { method: 'DELETE' });
-    ui.txDetailId = null;
-    $('#dialog').close(); toast('Movimiento eliminado'); await reload();
-  },
-  async 'tr-del'(el) {
-    if (!confirm('¿Eliminar esta transferencia? El saldo vuelve a la cuenta de origen.')) return;
-    await api('/api/transfers/' + el.dataset.id, { method: 'DELETE' });
-    ui.trDetailId = null;
-    toast('Transferencia eliminada'); await reload();
-  },
+  'tx-del': (el) => deleteTransaction(el.dataset.id || el.closest('form')?.dataset.id),
+  'tr-del': (el) => deleteTransfer(el.dataset.id),
   'pv-type'(el) {
     syncPreview();
     const it = ui.preview[+el.dataset.i];
@@ -2253,8 +2631,23 @@ const actions = {
     }
     renderPreview();
   },
-  'pv-remove'(el) { syncPreview(); ui.preview.splice(+el.dataset.i, 1); if (!ui.preview.length) ui.preview = null; renderPreview(false); },
-  'pv-cancel'() { ui.preview = null; renderPreview(false); },
+  async 'pv-remove'(el) {
+    syncPreview();
+    const row = el.closest('.preview-item');
+    await motion(row, { opacity: [1, 0], height: [`${row.offsetHeight}px`, '0px'], marginTop: 0 }, { duration: 0.2 })?.finished;
+    ui.preview.splice(+el.dataset.i, 1);
+    if (!ui.preview.length) {
+      ui.preview = null;
+      $('#capture-steps').innerHTML = captureSteps(1);
+    }
+    renderPreview();
+  },
+  'pv-cancel'() {
+    ui.preview = null;
+    renderPreview(false);
+    $('#capture-steps').innerHTML = captureSteps(1);
+    $('#capture')?.focus();
+  },
   async 'pv-save'(el) {
     if (el.disabled) return;
     syncPreview();
@@ -2263,45 +2656,65 @@ const actions = {
     const missing = ui.preview.find((it) => it.creditAction === 'purchase' && !it.accountId
       || it.creditAction === 'payment' && (!it.toAccountId || !it.fromAccountId));
     if (missing) {
-      const message = creditAccounts().length ? 'Elige la tarjeta y, si es un abono, la cuenta de origen.' : 'Primero agrega una tarjeta de crédito en Mis cuentas.';
-      error.textContent = message;
+      error.textContent = creditAccounts().length ? T.pickCard : T.noCards;
       return;
     }
     el.disabled = true;
+    el.classList.add('is-busy');
+    const before = new Map((S.accounts || []).map((a) => [a.id, a.type === 'credito' ? a.creditStatus?.available ?? 0 : a.balance]));
     let saved;
     try {
       ({ saved } = await api('/api/transactions', { method: 'POST', body: { items: ui.preview, source: captureSource } }));
     } catch (e) {
       el.disabled = false;
+      el.classList.remove('is-busy');
       if (error.isConnected) error.textContent = e.message;
       else throw e;
       return;
     }
     ui.preview = null;
     ui.captureText = '';
-    $('#dialog').close();
-    toast(`${saved.length} movimiento(s) guardado(s)`);
+    saveDraft();
     await reload();
+    if ($('#dialog').open && $('#preview')) showCaptureDone(saved, before);
+    else toast(T.saved(saved.length), { action: { label: T.undo, run: () => undoSaved(saved) } });
     warnOverLimit(saved.map((tx) => tx.accountId));
   },
-  'filter-cat'(el) { if (!S.categories.expense.includes(el.dataset.cat)) return; ui.filters = { ...emptyFilters(), type: 'expense', category: el.dataset.cat, month: today().slice(0, 7) }; ui.view = 'movimientos'; render(); },
+  'filter-cat'(el) { if (!S.categories.expense.includes(el.dataset.cat)) return; ui.filters = { ...emptyFilters(), type: 'expense', category: el.dataset.cat, month: today().slice(0, 7) }; ui.view = 'movimientos'; render(); scrollTo(0, 0); },
   import() { $('#csv-file').click(); },
   async logout() { await api('/api/session/logout', { method: 'POST' }); location.reload(); },
-  async demo() { await api('/api/demo', { method: 'POST' }); toast('Datos de ejemplo cargados'); await reload(); },
+  async demo() { await api('/api/demo', { method: 'POST' }); await reload(); toast(T.demoLoaded); },
   async reset() {
-    if (!confirm('Se borrarán todos los movimientos, presupuestos, recurrentes y listas. Esta acción no se puede deshacer. ¿Continuar?')) return;
-    await api('/api/reset', { method: 'POST' }); toast('Datos borrados'); await reload();
+    if (!(await askConfirm(T.confirm.reset()))) return;
+    await api('/api/reset', { method: 'POST' }); await reload(); toast(T.resetDone);
   },
   async theme(el) { await api('/api/settings', { method: 'PUT', body: { theme: el.dataset.theme } }); await reload(); },
-  'token-show'(el) { const i = $('#token'); i.type = i.type === 'password' ? 'text' : 'password'; el.textContent = i.type === 'password' ? 'Ver' : 'Ocultar'; },
-  async 'token-copy'() { await navigator.clipboard.writeText(S.settings.token); toast('Token copiado'); },
+  'token-show'(el) {
+    const i = $('#token');
+    const show = i.type === 'password';
+    i.type = show ? 'text' : 'password';
+    el.setAttribute('aria-pressed', String(show));
+    el.innerHTML = `${ico(show ? 'eyeOff' : 'eye')} ${show ? 'Ocultar' : 'Ver'}`;
+  },
+  async 'token-copy'() {
+    try { await navigator.clipboard.writeText(S.settings.token); toast(T.tokenCopied); } catch { showCopySheet('Copia tu token', S.settings.token); }
+  },
   async 'token-regen'() {
-    if (!confirm('El token actual dejará de funcionar en tus automatizaciones. ¿Generar uno nuevo?')) return;
-    await api('/api/settings', { method: 'PUT', body: { regenerateToken: true } }); toast('Token nuevo generado'); await reload();
+    if (!(await askConfirm(T.confirm.token()))) return;
+    await api('/api/settings', { method: 'PUT', body: { regenerateToken: true } }); await reload(); toast(T.tokenNew);
   },
   'rec-new': openRecurringDialog,
-  async 'rec-toggle'(el) { await api('/api/recurring/' + el.dataset.id, { method: 'PUT', body: { active: el.dataset.active !== 'true' } }); await reload(); },
-  async 'rec-del'(el) { if (!confirm('¿Eliminar esta transacción recurrente? Los movimientos ya creados se conservan.')) return; await api('/api/recurring/' + el.dataset.id, { method: 'DELETE' }); await reload(); },
+  async 'rec-toggle'(el) {
+    const active = el.dataset.active !== 'true';
+    await api('/api/recurring/' + el.dataset.id, { method: 'PUT', body: { active } });
+    await reload();
+    notify(active ? 'Recurrente reanudado' : 'Recurrente en pausa. No se crearán movimientos hasta que lo reanudes.', { type: 'info' });
+  },
+  async 'rec-del'(el) {
+    const rule = S.recurring.find((r) => r.id === el.dataset.id);
+    if (!rule || !(await askConfirm(T.confirm.recurring(rule.description)))) return;
+    await api('/api/recurring/' + rule.id, { method: 'DELETE' }); await reload(); toast(T.recurringDeleted);
+  },
   'acc-new': () => openAccountDialog(),
   'acc-edit': (el) => openAccountDialog(accountById(el.dataset.id)),
   'credit-new': () => openCreditEditor(),
@@ -2311,35 +2724,40 @@ const actions = {
   'credit-payment': (el) => openCreditPayment(accountById(el.dataset.id)),
   async 'credit-del'(el) {
     const card = accountById(el.dataset.id);
-    if (!card || !confirm(`¿Eliminar la tarjeta «${card.name}»? Sus compras se conservan sin cuenta y sus abonos mostrarán «Cuenta eliminada».`)) return;
+    if (!card) return;
+    const n = S.transactions.filter((t) => t.accountId === card.id).length;
+    if (!(await askConfirm(T.confirm.card(card.name, n)))) return;
     await api('/api/accounts/' + card.id, { method: 'DELETE' });
-    $('#dialog').close(); toast('Tarjeta eliminada'); await reload();
+    $('#dialog').close(); await reload(); toast(T.cardDeleted);
   },
   async 'acc-del'(el) {
-    if (!confirm('¿Eliminar esta cuenta? Los movimientos ya registrados se conservan.')) return;
-    await api('/api/accounts/' + el.closest('form').dataset.id, { method: 'DELETE' });
-    $('#dialog').close(); toast('Cuenta eliminada'); await reload();
+    const acc = accountById(el.closest('form').dataset.id);
+    if (!acc) return;
+    const n = S.transactions.filter((t) => t.accountId === acc.id).length;
+    if (!(await askConfirm(T.confirm.account(acc.name, n)))) return;
+    await api('/api/accounts/' + acc.id, { method: 'DELETE' });
+    $('#dialog').close(); await reload(); toast(T.accountDeleted);
   },
   async 'cat-del'(el) {
     const { type, name } = el.dataset;
-    if (!confirm(`¿Eliminar la categoría «${name}»? Sus movimientos pasarán a «${type === 'income' ? 'Otros ingresos' : 'Otros'}» y se quitará su presupuesto.`)) return;
+    if (!(await askConfirm(T.confirm.category(name, type)))) return;
     await api('/api/categories', { method: 'DELETE', body: { type, name } });
-    toast('Categoría eliminada');
     await reload();
+    toast(T.categoryDeleted);
   },
   'list-open': (el) => openList(el.dataset.code),
   'list-new': openListDialog,
   'list-expense-new': openListExpenseDialog,
   'list-member-new': () => openFormDialog('Agregar persona', 'list-member',
-    '<label>Nombre<input name="name" placeholder="Nombre de la persona" required></label>', 'Agregar'),
+    '<label>Nombre<input name="name" placeholder="Nombre de la persona" required maxlength="40"></label>', 'Agregar persona'),
   'list-back'() { ui.list = null; render(); },
   async 'list-share'() {
     const link = `${location.origin}/?lista=${ui.list.code}`;
-    try { await navigator.clipboard.writeText(link); toast('Enlace copiado. Funciona para quien pueda abrir esta dirección.'); } catch { prompt('Copia el enlace:', link); }
+    try { await navigator.clipboard.writeText(link); toast(`${T.linkCopied}. Funciona para quien pueda abrir esta dirección.`); } catch { showCopySheet('Comparte esta lista', link); }
   },
   async 'list-del'() {
-    if (!confirm(`¿Eliminar la lista «${ui.list.name}» con todos sus gastos?`)) return;
-    await api('/api/lists/' + ui.list.code, { method: 'DELETE' }); ui.list = null; await reload();
+    if (!(await askConfirm(T.confirm.list(ui.list.name)))) return;
+    await api('/api/lists/' + ui.list.code, { method: 'DELETE' }); ui.list = null; await reload(); toast(T.listDeleted);
   },
   'list-settle': (el) => listApi('/expenses', { method: 'POST', body: { description: 'Pago', amount: +el.dataset.amount, paidBy: el.dataset.from, participants: [el.dataset.to], settlement: true } }),
   'list-exp-del': (el) => listApi('/expenses/' + el.dataset.id, { method: 'DELETE' }),
@@ -2355,11 +2773,11 @@ const forms = {
     const range = period === 'custom';
     const error = $('.form-error', form);
     if (range && from && to && from > to) {
-      error.textContent = 'La fecha de inicio debe ser anterior o igual a la fecha final.';
+      error.textContent = T.rangeOrder;
       return;
     }
     if (min !== '' && max !== '' && Number(min) > Number(max)) {
-      error.textContent = 'El monto mínimo no puede superar al máximo.';
+      error.textContent = T.amountOrder;
       return;
     }
     const month = range ? '' : period === 'history' ? historyMonth || '' : period;
@@ -2377,23 +2795,27 @@ const forms = {
     submit.disabled = true;
     error.textContent = '';
     const { repeat, ...movement } = data;
+    submit.classList.add('is-busy');
     try {
-      await api(id ? '/api/transactions/' + id : '/api/transactions', { method: id ? 'PUT' : 'POST', body: movement });
+      const out = await api(id ? '/api/transactions/' + id : '/api/transactions', { method: id ? 'PUT' : 'POST', body: movement });
       if (form.isConnected && $('#dialog').open) {
         if (!id && repeat) {
           openTxDialog(null, movement.type);
           $('[data-form="tx"]').elements.repeat.checked = true;
         } else $('#dialog').close();
       }
-      toast('Movimiento guardado');
       await reload();
+      const saved = out.saved || [];
+      if (id) toast('Cambios guardados');
+      else toast(T.savedOne, { action: { label: T.undo, run: () => undoSaved(saved) } });
       warnOverLimit([movement.accountId]);
     } catch (e) {
       if (form.isConnected && $('#dialog').open) error.textContent = e.message;
       else throw e;
     } finally {
       delete form.dataset.saving;
-      submit.disabled = !form.elements.amount.validity.valid;
+      submit.classList.remove('is-busy');
+      syncTxSubmit(form);
     }
   },
   async transfer(data, form) {
@@ -2403,10 +2825,10 @@ const forms = {
     submit.disabled = true;
     error.textContent = '';
     try {
-      await api('/api/transfers', { method: 'POST', body: data });
+      const tr = await api('/api/transfers', { method: 'POST', body: data });
       if (form.isConnected) $('#dialog').close();
-      toast('Transferencia guardada');
       await reload();
+      toast(T.transferSaved, { action: { label: T.undo, run: () => undoSaved([tr]) } });
     } catch (e) {
       if (form.isConnected && $('#dialog').open) error.textContent = e.message;
       else throw e;
@@ -2439,7 +2861,7 @@ const forms = {
       ui.planTab = findPlan(plan.id).complete ? 'complete' : 'active';
       if (open) $('#dialog').close();
       render();
-      toast('Plan guardado');
+      toast(T.planSaved);
     });
   },
   async 'plan-contribution'(data, form) {
@@ -2450,30 +2872,29 @@ const forms = {
       ui.planTab = plan.complete ? 'complete' : 'active';
       render();
       if (open) openPlanDetail(plan);
-      else toast('Aporte guardado');
+      else toast(T.contributionSaved);
+      if (open && plan.complete) notify(`¡Meta cumplida! Completaste «${plan.name}».`, { type: 'success' });
     });
   },
-  async recurring(data) { await api('/api/recurring', { method: 'POST', body: data }); $('#dialog').close(); toast('Recurrente agregado'); await reload(); },
+  async recurring(data) { await api('/api/recurring', { method: 'POST', body: data }); $('#dialog').close(); await reload(); toast(T.recurringSaved); },
   async 'credit-card'(data, form) {
     const id = form.dataset.id;
     await saveSheetForm(form, async () => {
-      if (!data.cutDay || !data.payDay) throw new Error('Elige el día de corte y el día límite de pago.');
+      if (!data.cutDay || !data.payDay) throw new Error(T.pickDays);
       try {
         return await api(id ? '/api/credit-cards/' + id : '/api/credit-cards', { method: id ? 'PUT' : 'POST', body: data });
       } catch (error) {
-        if (error.status === 404 && error.message === 'Ruta no encontrada') {
-          throw new Error('El servidor todavía usa una versión anterior. Reinícialo y vuelve a cargar Bolsillo.');
-        }
         if (!id && error.status === 409) {
           const existing = S.accounts.find((account) => searchKey(account.name) === searchKey(data.name.trim()));
-          if (canConfigureCredit(existing)) throw new Error(`Abre «${existing.name}» en Mis cuentas y elige Configurar como tarjeta de crédito.`);
+          if (canConfigureCredit(existing)) throw new Error(`Ya tienes la cuenta «${existing.name}». Ábrela en Cuentas y tarjetas y elige «Configurar como tarjeta de crédito».`);
         }
         throw error;
       }
-    }, updateCreditCard);
+    }, (card, open) => { updateCreditCard(card, open); toast(T.cardSaved); });
   },
   async 'credit-statement'(data, form) {
-    await saveSheetForm(form, () => api(`/api/accounts/${form.dataset.id}/statement`, { method: 'PUT', body: data }), updateCreditCard);
+    await saveSheetForm(form, () => api(`/api/accounts/${form.dataset.id}/statement`, { method: 'PUT', body: data }),
+      (card, open) => { updateCreditCard(card, open); toast(T.statementSaved); });
   },
   async 'credit-payment'(data, form) {
     const card = accountById(form.dataset.id);
@@ -2481,8 +2902,8 @@ const forms = {
       method: 'POST', body: { ...data, creditAction: 'payment', toAccountId: card.id, currency: card.currency },
     }), async (_payment, open) => {
       if (open) $('#dialog').close();
-      toast('Abono guardado');
       await reload();
+      toast(T.paymentSaved);
       if (open && !$('#dialog').open) openCreditDetail(accountById(card.id));
     });
   },
@@ -2490,7 +2911,7 @@ const forms = {
     const id = form.dataset.id;
     const body = { ...data, isDefault: form.elements.isDefault?.checked || false };
     await api(id ? '/api/accounts/' + id : '/api/accounts', { method: id ? 'PUT' : 'POST', body });
-    $('#dialog').close(); toast('Cuenta guardada'); await reload();
+    $('#dialog').close(); await reload(); toast(T.accountSaved);
   },
   async category(data, form) {
     const submit = $('button[type="submit"]', form);
@@ -2516,7 +2937,7 @@ const forms = {
         select.dispatchEvent(new Event('change', { bubbles: true }));
         select.nextElementSibling.focus({ preventScroll: true });
       } else if (!select && ui.view === 'ajustes') render();
-      toast('Categoría agregada');
+      toast(T.categorySaved);
     } catch (e) {
       if (form.isConnected && $('#category-dialog').open) error.textContent = e.message;
       else throw e;
@@ -2538,9 +2959,17 @@ const forms = {
     $('#dialog').close();
   },
   ask: (data) => ask(data.question),
+  async profile(data, form) {
+    const button = $('button', form);
+    button.disabled = true;
+    try {
+      S.settings = await api('/api/settings', { method: 'PUT', body: { userName: data.userName || '' } });
+      toast(T.nameSaved);
+    } finally { button.disabled = false; }
+  },
   async convert(data) {
     const out = await api(`/api/convert?amount=${encodeURIComponent(data.amount)}&from=${data.from}`);
-    $('#convert-out').textContent = `${money(out.amount, out.from)} = ${money(out.result, out.to)}${out.live ? '' : ' (tasa de referencia)'}`;
+    $('#convert-out').textContent = `${money(out.amount, out.from)} = ${money(out.result, out.to)}${out.live ? '' : ' · con tasa de referencia'}`;
   },
 };
 
@@ -2556,6 +2985,7 @@ mobileNav.addEventListener('change', () => {
 });
 
 window.addEventListener('scroll', () => {
+  document.body.classList.toggle('is-scrolled', scrollY > 8);
   if (!mobileNav.matches) return;
   const page = document.scrollingElement;
   const bottom = Math.max(0, page.scrollHeight - page.clientHeight);
@@ -2571,34 +3001,70 @@ window.addEventListener('scroll', () => {
   nav.classList.toggle('is-compact', delta > 0);
 }, { passive: true });
 
+let suppressClick = false;
 document.addEventListener('click', (e) => {
+  if (suppressClick) { suppressClick = false; e.preventDefault(); e.stopPropagation(); return; }
   const el = e.target.closest('[data-action]');
   if (!el || !actions[el.dataset.action]) return;
   if (el.tagName === 'BUTTON' && el.type === 'submit' && el.closest('form')) e.preventDefault();
   run(() => actions[el.dataset.action](el));
-});
+}, true);
 
 document.addEventListener('submit', (e) => {
   const form = e.target.closest('[data-form]');
   if (!form) return;
   e.preventDefault();
-  run(() => forms[form.dataset.form](formData(form), form));
+  // Si el formulario tiene dónde mostrarlo, el error queda junto a los campos y la hoja no se cierra
+  run(async () => {
+    const error = $('.form-error', form);
+    try { await forms[form.dataset.form](formData(form), form); } catch (err) {
+      if (!error || !form.isConnected || err.status === 401) throw err;
+      error.textContent = userMessage(err);
+      error.scrollIntoView({ block: 'nearest', behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+    }
+  });
 });
 
+/** El botón Guardar dice por qué está desactivado en vez de quedar gris sin explicación. */
+function syncTxSubmit(form) {
+  const submit = $('button[type="submit"]', form);
+  if (!submit) return;
+  const valid = form.elements.amount.validity.valid && form.elements.amount.value !== '';
+  submit.disabled = Boolean(form.dataset.saving) || !valid;
+  submit.textContent = valid ? submit.dataset.readyLabel : T.saveNeedsAmount;
+}
+
+// Borrador del registro inteligente: se conserva aunque se cierre la app o se pierda la conexión.
+const DRAFT_KEY = 'bolsillo-borrador';
+function saveDraft() {
+  try {
+    if (ui.captureText.trim()) localStorage.setItem(DRAFT_KEY, ui.captureText);
+    else localStorage.removeItem(DRAFT_KEY);
+  } catch { /* sin almacenamiento */ }
+}
+try { ui.captureText = localStorage.getItem(DRAFT_KEY) || ''; } catch { /* sin almacenamiento */ }
+
 document.addEventListener('input', (e) => {
-  if (e.target.matches('[data-grouped-amount]')) syncGroupedAmount(e.target);
-  if (e.target.id === 'capture') ui.captureText = e.target.value;
-  if (e.target.id === 'q') { ui.filters.q = e.target.value; $('#tx-list').innerHTML = txListHtml(); }
-  if (e.target.form?.dataset.form === 'plan') updatePlanSave(e.target.form);
-  if (e.target.id === 'option-search') renderOptions(e.target.value);
-  if (e.target.id === 'icon-search') {
-    appearanceDraft.query = e.target.value;
+  const t = e.target;
+  if (t.matches('[data-grouped-amount]')) syncGroupedAmount(t);
+  if (t.id === 'capture') { ui.captureText = t.value; saveDraft(); setCaptureError(''); }
+  if (t.id === 'q') { ui.filters.q = t.value; $('#tx-list').innerHTML = txListHtml(); }
+  if (t.id === 'more-q') filterMore(t.value);
+  if (t.form?.dataset.form === 'plan') updatePlanSave(t.form);
+  if (t.id === 'option-search') renderOptions(t.value);
+  if (t.id === 'icon-search') {
+    appearanceDraft.query = t.value;
     renderAppearance();
   }
-  if (e.target.name === 'amount' && e.target.form?.dataset.form === 'tx') {
-    const submit = $('button[type="submit"]', e.target.form);
-    submit.disabled = !!e.target.form.dataset.saving || !e.target.validity.valid;
-  }
+  if (t.name === 'amount' && t.form?.dataset.form === 'tx') syncTxSubmit(t.form);
+});
+
+// El error del monto aparece al salir del campo, no mientras se escribe el primer dígito
+document.addEventListener('focusout', (e) => {
+  const t = e.target;
+  if (!t.matches?.('[data-grouped-amount]')) return;
+  t.dataset.touched = 'true';
+  syncGroupedAmount(t);
 });
 
 document.addEventListener('paste', (e) => {
@@ -2640,23 +3106,23 @@ document.addEventListener('change', (e) => {
     updateSelectButton(sel);
   } else if (t.dataset.widget) {
     const widgets = [...document.querySelectorAll('[data-widget]:checked')].map((c) => c.dataset.widget);
-    run(async () => { S.settings = await api('/api/settings', { method: 'PUT', body: { widgets } }); });
+    run(async () => { S.settings = await api('/api/settings', { method: 'PUT', body: { widgets } }); notify('Inicio actualizado', { type: 'info' }); });
   } else if (t.dataset.setting === 'baseCurrency') {
-    run(async () => { await api('/api/settings', { method: 'PUT', body: { baseCurrency: t.value } }); toast('Moneda actualizada; se recalcularon los movimientos'); await reload(); });
+    run(async () => { await api('/api/settings', { method: 'PUT', body: { baseCurrency: t.value } }); await reload(); toast(T.currencyChanged); });
   } else if (t.dataset.setting === 'defaultAccountId') {
-    run(async () => { await api('/api/settings', { method: 'PUT', body: { defaultAccountId: t.value } }); toast('Cuenta predeterminada actualizada'); await reload(); });
+    run(async () => { await api('/api/settings', { method: 'PUT', body: { defaultAccountId: t.value } }); await reload(); toast(T.defaultAccountChanged); });
   } else if (t.id === 'csv-file' && t.files[0]) {
     run(async () => {
       const file = t.files[0];
       t.value = '';
       const body = await file.text();
       const preview = await api('/api/import/preview', { method: 'POST', body });
-      const details = `${preview.duplicates} posible(s) duplicado(s) y ${preview.skipped} fila(s) inválida(s) se omitirán.`;
-      if (!preview.pending) { toast(`No hay movimientos nuevos. ${details}`); return; }
-      if (!confirm(`¿Importar ${preview.pending} movimiento(s)?\n${details}`)) return;
+      const details = `Omitiremos ${T.plural(preview.duplicates, 'posible duplicado', 'posibles duplicados')} y ${T.plural(preview.skipped, 'fila incompleta', 'filas incompletas')}.`;
+      if (!preview.pending) { notify(T.importNothing(details), { type: 'info' }); return; }
+      if (!(await askConfirm(T.confirm.import(preview.pending, details)))) return;
       const out = await api('/api/import', { method: 'POST', body });
-      toast(`${out.imported} movimiento(s) importado(s), ${out.duplicates} duplicado(s) y ${out.skipped} fila(s) inválida(s) omitidos.`);
       await reload();
+      toast(T.imported(out.imported, out.duplicates, out.skipped));
     });
   }
 });
@@ -2665,19 +3131,63 @@ document.addEventListener('keydown', (e) => {
   if (e.target.id === 'capture' && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); run(() => analyze('manual')); }
 });
 
-// Tooltip del gráfico
-const tip = $('#tip');
+// Deslizar a la izquierda un movimiento lo elimina; el aviso permite deshacerlo
+let swipe = null;
+document.addEventListener('pointerdown', (e) => {
+  const row = e.target.closest?.('[data-swipe]');
+  if (!row || e.pointerType === 'mouse' || !mobileNav.matches) return;
+  swipe = { row, x: e.clientX, y: e.clientY, dx: 0, active: false };
+});
 document.addEventListener('pointermove', (e) => {
-  const hit = e.target.closest?.('[data-tip]');
-  if (!hit) { tip.hidden = true; return; }
-  tip.textContent = ui.tips[+hit.dataset.tip] || '';
-  tip.hidden = false;
-  const r = tip.getBoundingClientRect();
-  tip.style.left = Math.max(8, Math.min(e.clientX + 14, innerWidth - r.width - 8)) + 'px';
-  tip.style.top = Math.max(8, e.clientY - r.height - 12) + 'px';
+  if (!swipe) return;
+  const dx = e.clientX - swipe.x;
+  const dy = e.clientY - swipe.y;
+  if (!swipe.active) {
+    if (Math.abs(dy) > 10) { swipe = null; return; }
+    if (dx > -12) return;
+    swipe.active = true;
+    const group = swipe.row.parentElement;
+    const bg = document.createElement('span');
+    bg.className = 'swipe-bg';
+    bg.innerHTML = `${ico('trash')}<span>Eliminar</span>`;
+    bg.style.top = `${swipe.row.offsetTop}px`;
+    bg.style.height = `${swipe.row.offsetHeight}px`;
+    group.append(bg);
+    swipe.bg = bg;
+    swipe.row.classList.add('is-swiping');
+  }
+  swipe.dx = Math.min(0, dx);
+  swipe.row.style.transform = `translateX(${swipe.dx}px)`;
+  swipe.bg.classList.toggle('armed', swipe.dx < -96);
+});
+const endSwipe = () => {
+  if (!swipe) return;
+  const { row, bg, dx, active } = swipe;
+  swipe = null;
+  if (!active) return;
+  suppressClick = true;
+  setTimeout(() => { suppressClick = false; }, 350);
+  row.classList.remove('is-swiping');
+  if (dx < -96) {
+    motion(row, { x: [dx, -row.offsetWidth] }, { duration: 0.18 })?.finished.then(() => {
+      run(() => (row.dataset.swipe === 'tr' ? deleteTransfer(row.dataset.id) : deleteTransaction(row.dataset.id)));
+    });
+    if (reducedMotion.matches || !window.Motion) run(() => (row.dataset.swipe === 'tr' ? deleteTransfer(row.dataset.id) : deleteTransaction(row.dataset.id)));
+  } else {
+    row.style.transform = '';
+    bg.remove();
+  }
+};
+document.addEventListener('pointerup', endSwipe);
+document.addEventListener('pointercancel', () => {
+  if (!swipe) return;
+  swipe.row.style.transform = '';
+  swipe.row.classList.remove('is-swiping');
+  swipe.bg?.remove();
+  swipe = null;
 });
 
-// Al cerrar la hoja se detiene el dictado en curso
+// Tocar fuera de la hoja la cierra
 document.querySelectorAll('dialog').forEach((dialog) => {
   let backdropDown = false;
   const onBackdrop = (e) => {
@@ -2687,14 +3197,16 @@ document.querySelectorAll('dialog').forEach((dialog) => {
   };
   dialog.addEventListener('pointerdown', (e) => { backdropDown = onBackdrop(e); });
   dialog.addEventListener('click', (e) => {
-    if (backdropDown && onBackdrop(e)) dialog.close();
+    if (backdropDown && onBackdrop(e) && dialog.id !== 'confirm-sheet') dialog.close();
     backdropDown = false;
   });
 });
+// Al cerrar la hoja se detiene el dictado en curso
 $('#dialog').addEventListener('close', () => {
   if ($('#dialog').open) return;
   if (ui.listening) recognition?.stop();
   if ($('#date-picker').open) $('#date-picker').close();
+  ui.lastSaved = null;
 });
 $('#option-sheet').addEventListener('close', () => {
   if ($('#option-sheet').open) return;
@@ -2711,20 +3223,30 @@ document.addEventListener('submit', async (event) => {
   if (form.id !== 'login-form') return;
   event.preventDefault();
   const button = form.querySelector('button');
+  const error = $('#login-error');
   const values = Object.fromEntries(new FormData(form));
+  const show = (message) => { error.innerHTML = `${ico('error')}<span>${esc(message)}</span>`; error.hidden = false; };
+  error.hidden = true;
+  if (!values.email || !form.elements.email.validity.valid) { show('Escribe tu correo, por ejemplo nombre@correo.com.'); form.elements.email.focus(); return; }
+  if (!values.password) { show('Escribe tu contraseña.'); form.elements.password.focus(); return; }
   button.disabled = true;
-  $('#login-error').textContent = '';
+  button.classList.add('is-busy');
+  button.textContent = 'Entrando…';
   try {
     await api('/api/session/login', { method: 'POST', body: values });
     location.reload();
   } catch (e) {
-    $('#login-error').textContent = e.message;
+    show(e.status === 401 || e.status === 400 ? 'El correo o la contraseña no coinciden. Revísalos e inténtalo de nuevo.' : e.message);
     form.elements.password.value = '';
+    form.elements.password.focus();
     button.disabled = false;
+    button.classList.remove('is-busy');
+    button.textContent = 'Entrar';
   }
 });
 
 async function start() {
+  watchConnection(async () => { if (S) await reload(); else await start(); });
   if (sharedCode) {
     try { ui.list = await api('/api/lists/' + encodeURIComponent(sharedCode)); } catch (e) { if (e.status === 401) return; ui.list = null; }
     render();
@@ -2736,10 +3258,10 @@ async function start() {
 
 start().catch((error) => {
   if (error.status === 401) return;
-  $('#main').innerHTML = `<section class="card">
-    <h1>No pudimos abrir Bolsillo</h1>
-    <p>${esc(navigator.onLine ? error.message : 'Conéctate a internet para cargar tus datos.')}</p>
-    <button class="btn primary" id="retry-start">Reintentar</button>
-  </section>`;
-  $('#retry-start').addEventListener('click', () => location.reload());
+  $('#main').innerHTML = `<div class="card start-error">${emptyState({
+    title: T.startFailed,
+    body: navigator.onLine ? error.message : T.startOffline,
+    action: T.retry,
+  }, { icon: navigator.onLine ? 'error' : 'offline', actionName: 'reload-app' })}</div>`;
 });
+actions['reload-app'] = () => location.reload();

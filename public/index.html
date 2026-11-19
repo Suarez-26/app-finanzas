@@ -5,35 +5,50 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Bolsillo</title>
   <meta name="description" content="Finanzas personales con registro por voz, texto natural e IA">
-  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f6fa">
-  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b1424">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F6F8FB">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0B1220">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/bolsillo-logo-192.png" type="image/png">
   <link rel="apple-touch-icon" href="/bolsillo-logo-192.png">
   <link rel="preload" href="/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/space-grotesk.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/vendor/open-props.css">
   <link rel="stylesheet" href="/styles.css">
   <script>
     // Aplica el tema guardado antes de pintar para evitar el destello
     try { const t = localStorage.getItem('tema'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch {}
   </script>
+  <script src="/vendor/motion.js" defer></script>
+  <script type="module" src="/app.js"></script>
 </head>
 <body>
+  <a class="skip-link" href="#main">Saltar al contenido</a>
+  <div class="offline-banner" id="offline" role="status" hidden></div>
   <div class="app" id="app">
     <nav class="nav" id="nav" aria-label="Secciones"></nav>
-    <main class="main" id="main" tabindex="-1"><p class="muted pad">Cargando…</p></main>
+    <main class="main" id="main" tabindex="-1" aria-busy="true">
+      <!-- Siluetas con la forma del contenido mientras llegan los datos -->
+      <div class="skeleton" aria-label="Cargando Bolsillo">
+        <span class="sk sk-line short"></span>
+        <span class="sk sk-title"></span>
+        <span class="sk sk-hero"></span>
+        <span class="sk sk-line"></span>
+        <span class="sk sk-row"></span>
+        <span class="sk sk-row"></span>
+        <span class="sk sk-row"></span>
+      </div>
+    </main>
   </div>
-  <button type="button" class="fab" id="fab-add" data-action="capture" aria-label="Registrar movimiento" hidden></button>
   <dialog id="dialog" class="dialog"></dialog>
   <dialog id="date-picker" class="dialog date-picker" aria-labelledby="date-title"></dialog>
   <dialog id="option-sheet" class="dialog panel-dialog" aria-labelledby="option-title"></dialog>
   <dialog id="category-dialog" class="dialog panel-dialog" aria-labelledby="category-title"></dialog>
   <dialog id="appearance-sheet" class="dialog panel-dialog" aria-labelledby="appearance-title"></dialog>
   <dialog id="plan-period" class="dialog panel-dialog" aria-labelledby="plan-period-title"></dialog>
-  <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <div id="tip" class="tip" hidden></div>
+  <dialog id="confirm-sheet" class="dialog confirm-sheet" role="alertdialog" aria-labelledby="confirm-title"></dialog>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
   <input type="file" id="csv-file" accept=".csv,text/csv" hidden>
-  <script type="module" src="/app.js"></script>
 </body>
 </html>

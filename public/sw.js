@@ -1,7 +1,12 @@
 // Service worker mínimo: permite instalar la app y abrir la interfaz sin conexión.
 // Los datos (/api) siempre van a la red.
-const CACHE = 'finanzas-v6';
-const SHELL = ['/', '/styles.css', '/app.js', '/plan-periods.js', '/widget.html', '/manifest.webmanifest', '/bolsillo-logo-192.png', '/bolsillo-logo-512.png', '/fonts/inter.woff2', '/fonts/space-grotesk.woff2'];
+const CACHE = 'finanzas-v7';
+// Las librerías del rediseño viven en /vendor (ver scripts/vendor.mjs) para que la app abra sin conexión y sin CDN.
+const VENDOR = ['/vendor/open-props.css', '/vendor/motion.js', '/vendor/chart.js', '/vendor/auto-animate.js', '/vendor/icons.js',
+  '/vendor/esm-env.js', '/vendor/number-flow/index.mjs', '/vendor/number-flow/lite.mjs', '/vendor/number-flow/csp.mjs',
+  '/vendor/number-flow/plugins.mjs', '/vendor/number-flow/group.mjs', '/vendor/number-flow/ssr-DvIINv8w.mjs'];
+const SHELL = ['/', '/styles.css', '/app.js', '/texts.js', '/feedback.js', '/plan-periods.js', '/widget.html', '/manifest.webmanifest',
+  '/bolsillo-logo-192.png', '/bolsillo-logo-512.png', '/fonts/inter.woff2', '/fonts/space-grotesk.woff2', ...VENDOR];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));
