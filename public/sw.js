@@ -1,6 +1,6 @@
 // Service worker mínimo: permite instalar la app y abrir la interfaz sin conexión.
 // Los datos (/api) siempre van a la red.
-const CACHE = 'finanzas-v5';
+const CACHE = 'finanzas-v6';
 const SHELL = ['/', '/styles.css', '/app.js', '/plan-periods.js', '/widget.html', '/manifest.webmanifest', '/bolsillo-logo-192.png', '/bolsillo-logo-512.png', '/fonts/inter.woff2', '/fonts/space-grotesk.woff2'];
 
 self.addEventListener('install', (e) => {

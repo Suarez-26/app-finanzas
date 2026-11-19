@@ -79,6 +79,50 @@ test('CSV, recurrentes, guardado y restauración en un destino vacío', { timeou
   }
 });
 
+test('notificaciones con tarjeta de crédito ocupan cupo, avisan el sobrecupo y la tarjeta sin deuda se elimina', { timeout: 20000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'finanzas-credit-ingest-'));
+  let app;
+  try {
+    app = await launch(root);
+    const cash = await app.call('/api/accounts', { name: 'Ahorros', type: 'banco', balance: 500000, isDefault: true });
+    const card = await app.call('/api/credit-cards', { name: 'Visa', issuer: 'Bancolombia', last4: '1234', limit: 100000, cutDay: 12, payDay: 25 });
+    await app.call('/api/credit-cards', { name: 'Master', issuer: 'Davivienda', last4: '9876', limit: 100000, cutDay: 5, payDay: 20 });
+    const badDigits = await fetch(app.url + '/api/credit-cards/' + card.id, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ last4: '12a' }) });
+    assert.equal(badDigits.status, 400);
+    const { settings: { token } } = await app.call('/api/state');
+    const ingest = (text) => fetch(app.url + '/api/ingest', { method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source: 'notificacion', text }) });
+
+    const bought = await (await ingest('Compraste $120.000 en RAPPI con tu T.Cred *1234')).json();
+    assert.equal(bought.items[0].accountId, card.id);
+    assert.match(bought.message, /Aviso: Visa supera el cupo por/);
+    let state = await app.call('/api/state');
+    const visa = () => state.accounts.find((a) => a.id === card.id);
+    assert.deepEqual([visa().creditStatus.debt, visa().creditStatus.overLimit], [120000, 20000]);
+    assert.equal(state.accounts.find((a) => a.id === cash.id).balance, 500000);
+
+    const unknown = await ingest('Compraste $5.000 en D1 con tu T.Cred *0000');
+    assert.equal(unknown.status, 400);
+    assert.match((await unknown.json()).error, /últimos 4 dígitos/);
+
+    const withDebt = await fetch(app.url + '/api/accounts/' + card.id, { method: 'DELETE' });
+    assert.equal(withDebt.status, 409);
+    assert.equal((await ingest('Bancolombia: Pagaste $120.000 a tu T.Cred *1234')).status, 200);
+    state = await app.call('/api/state');
+    assert.equal(visa().balance, 0);
+    assert.equal(state.accounts.find((a) => a.id === cash.id).balance, 380000);
+
+    await app.call('/api/accounts/' + card.id, undefined, 'DELETE');
+    state = await app.call('/api/state');
+    assert.equal(visa(), undefined);
+    assert.deepEqual([state.transactions[0].accountId, state.transfers.length], [null, 1]);
+  } finally {
+    if (app) await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('configurar como crédito una cuenta vacía conserva su identificador y protege cuentas con historial', { timeout: 20000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'finanzas-credit-convert-'));
   let app;

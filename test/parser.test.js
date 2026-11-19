@@ -51,4 +51,25 @@ assert.deepEqual(trParsed.map((i) => [i.type, i.amount, i.fromAccountId, i.toAcc
 ]);
 n++;
 
+const cards = [
+  { id: 'ahorros', name: 'Ahorros', type: 'banco' },
+  { id: 'visa', name: 'Visa', issuer: 'Bancolombia', type: 'credito', last4: '1234' },
+  { id: 'master', name: 'Master', issuer: 'Davivienda', type: 'credito', last4: '9876' },
+];
+const bank = (text, accounts = cards) => p(text, { bank: true, accounts })
+  .map((i) => [i.type, i.amount, i.creditAction || '', i.accountId ?? i.toAccountId ?? '', i.description]);
+assert.deepEqual(bank('Bancolombia: Compraste $45.900 en RAPPI con tu T.Cred *1234 el 10/11/2026'),
+  [['expense', 45900, 'purchase', 'visa', 'RAPPI']]);
+assert.deepEqual(bank('Davivienda: Compra aprobada con Tarjeta de Crédito terminada en 9876 por $120.000 en EXITO'),
+  [['expense', 120000, 'purchase', 'master', 'EXITO']]);
+// Sin dígitos conocidos se reconoce por el banco emisor, o por ser la única tarjeta
+assert.deepEqual(bank('Davivienda: Compraste $8.000 en D1 con tu T.Cred *0000').map((i) => i[3]), ['master']);
+assert.deepEqual(bank('Compraste $8.000 en D1 con tu T.Cred *0000', cards.slice(0, 2)).map((i) => i[3]), ['visa']);
+assert.deepEqual(bank('Compraste $8.000 en D1 con tu T.Cred *0000').map((i) => i[3]), ['']);
+// Una compra con débito no toca la tarjeta
+assert.deepEqual(bank('Bancolombia: Compraste $45.900 en RAPPI con tu T.Deb *5555').map((i) => i[2]), ['']);
+const paid = p('Bancolombia: Pagaste $200.000 a tu T.Cred *1234 desde Ahorros', { bank: true, accounts: cards });
+assert.deepEqual(paid.map((i) => [i.type, i.creditAction, i.fromAccountId, i.toAccountId]), [['transfer', 'payment', 'ahorros', 'visa']]);
+n += 7;
+
 console.log(process.exitCode ? 'Hay pruebas fallidas' : `OK: ${n} casos del parser`);

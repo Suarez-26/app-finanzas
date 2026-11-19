@@ -467,6 +467,24 @@ function previewSummary(it) {
     ${svg(UI.chev, 'i chev')}`;
 }
 
+/** Tras guardar compras, avisa si alguna de esas tarjetas quedó por encima de su cupo. */
+function warnOverLimit(accountIds) {
+  const card = creditAccounts().find((a) => a.creditStatus?.overLimit > 0 && accountIds.includes(a.id));
+  if (card) toast(`${card.name} supera el cupo por ${safeMoney(card.creditStatus.overLimit, card.currency)}`);
+}
+
+/** Nota de una compra con tarjeta; avisa si, sumada a las compras anteriores del mismo mensaje, supera el cupo disponible. */
+function creditPurchaseNote(card, index) {
+  const status = card.creditStatus;
+  const used = ui.preview.slice(0, index + 1)
+    .filter((it) => it.type !== 'transfer' && it.type !== 'income' && it.accountId === card.id && (it.currency || base()) === card.currency)
+    .reduce((total, it) => total + (Number(it.amount) || 0), 0);
+  const over = status ? Math.round((used - status.available) * 100) / 100 : 0;
+  return over > 0
+    ? `<p class="small credit-preview-note credit-over">Supera el cupo disponible de ${esc(card.name)} por <strong>${safeMoney(over, card.currency)}</strong>. Se registrará igual; revisa el monto o la tarjeta.</p>`
+    : '<p class="muted small credit-preview-note">La compra ocupa cupo y se registra como gasto.</p>';
+}
+
 function previewHtml(open = new Set()) {
   if (!ui.preview) return '';
   if (!ui.preview.length) return '<p class="muted small" style="margin-top:12px">No encontré movimientos en ese texto. Prueba con algo como «almuerzo 20 mil».</p>';
@@ -512,7 +530,7 @@ function previewHtml(open = new Set()) {
         </div>
         ${payment || toAcc?.type === 'credito'
           ? '<p class="muted small credit-preview-note">El abono baja la deuda y resta saldo de la cuenta de origen.</p>'
-          : acc?.type === 'credito' ? '<p class="muted small credit-preview-note">La compra ocupa cupo y se registra como gasto.</p>' : isTransfer
+          : acc?.type === 'credito' ? creditPurchaseNote(acc, i) : isTransfer
           ? (fromAcc && toLabel ? `<p class="muted small" style="margin-top:8px">Moverá saldo de <strong>${esc(fromAcc.name)}</strong> a <strong>${esc(toLabel)}</strong> sin contarse como gasto ni ingreso.</p>` : '')
           : (acc ? `<p class="muted small" style="margin-top:8px">Se ${it.type === 'income' ? 'sumará a' : 'descontará de'} <strong>${esc(acc.name)}</strong> al guardar.</p>` : '')}
       </div>
@@ -602,7 +620,7 @@ function accountRow(a) {
     <span class="grow"><span class="title">${esc(a.name)}</span><span class="meta">${esc(typeLabel)}
       ${isDefault ? ' · <span class="chip">Predeterminada</span>' : ''}</span></span>
     <span class="account-value"><span class="amount num ${!credit && a.balance < 0 ? 'neg' : ''}">${safeMoney(credit ? credit.available : a.balance, a.currency)}</span>
-      ${credit ? '<small class="muted">Cupo disponible</small>' : ''}</span>
+      ${credit ? (credit.overLimit ? `<small class="neg">Sobrecupo ${safeMoney(credit.overLimit, a.currency)}</small>` : '<small class="muted">Cupo disponible</small>') : ''}</span>
   </button>`;
 }
 
@@ -1788,6 +1806,9 @@ function openCreditEditor(card) {
   creditForm(config ? 'Editar tarjeta' : card ? 'Configurar tarjeta de crédito' : 'Nueva tarjeta de crédito', 'credit-card', card, `
     <label>Nombre o apodo<input name="name" maxlength="40" placeholder="Ej. Visa" value="${esc(card?.name)}" required></label>
     <label>Banco<input name="issuer" maxlength="40" placeholder="Ej. Bancolombia" value="${esc(card?.issuer)}" required></label>
+    <label>Últimos 4 dígitos (opcional)<input name="last4" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="1234"
+      value="${esc(card?.last4)}" title="Los 4 dígitos finales de la tarjeta"></label>
+    <p class="full-field small muted">Con los últimos 4 dígitos, Bolsillo reconoce la tarjeta en las notificaciones del banco.</p>
     ${card ? `<div class="full-field muted small">Moneda: ${esc(card.currency)}</div>`
       : `<label>Moneda<select name="currency">${SEL}${currencyOpts(base())}</select></label>`}
     ${creditAmountInput('Cupo total', 'limit', config?.limit ?? '', true)}
@@ -1797,6 +1818,9 @@ function openCreditEditor(card) {
     <div class="credit-day-field"><span>Día límite de pago</span>
       <input type="hidden" name="payDay" data-credit-day="Día límite de pago" value="${config?.payDay ?? ''}"></div>
     <label>Avisar desde (días antes)<input name="remindDays" type="number" min="0" max="30" inputmode="numeric" value="${config?.remindDays ?? 3}" required></label>
+    ${config && S.accounts.length > 1 ? `<button type="button" class="btn danger full-field credit-delete" data-action="credit-del" data-id="${esc(card.id)}"
+      ${card.creditStatus?.debt ? 'disabled aria-describedby="credit-delete-note"' : ''}>${ico('trash')} Eliminar tarjeta</button>
+      ${card.creditStatus?.debt ? `<p class="full-field small muted" id="credit-delete-note">Para eliminarla, primero registra el abono de la deuda (${safeMoney(card.creditStatus.debt, card.currency)}).</p>` : ''}` : ''}
     `, 'Guardar tarjeta');
 }
 
@@ -1813,8 +1837,9 @@ function openCreditDetail(card) {
     <div class="credit-detail">
       <section class="credit-available">
         <div class="small">Cupo disponible</div><strong class="num">${amount(status.available)}</strong>
-        <div class="plan-progress"><progress aria-label="Cupo utilizado" max="100" value="${Math.min(100, usage)}"></progress></div>
+        <div class="plan-progress ${status.overLimit ? 'over' : ''}"><progress aria-label="Cupo utilizado" max="100" value="${Math.min(100, usage)}"></progress></div>
         <div class="row between small"><span>Deuda actual <b>${amount(status.debt)}</b></span><span>Cupo total <b>${amount(credit.limit)}</b></span></div>
+        ${status.overLimit ? `<div class="credit-over-badge small" role="status">Sobrecupo <b>${amount(status.overLimit)}</b></div>` : ''}
         ${status.surplus ? `<div class="small">Saldo a favor <b>${amount(status.surplus)}</b></div>` : ''}
       </section>
       <div class="credit-cycle small"><span>Próximo corte previsto <strong>${date(status.nextCut)}</strong></span>
@@ -2257,6 +2282,7 @@ const actions = {
     $('#dialog').close();
     toast(`${saved.length} movimiento(s) guardado(s)`);
     await reload();
+    warnOverLimit(saved.map((tx) => tx.accountId));
   },
   'filter-cat'(el) { if (!S.categories.expense.includes(el.dataset.cat)) return; ui.filters = { ...emptyFilters(), type: 'expense', category: el.dataset.cat, month: today().slice(0, 7) }; ui.view = 'movimientos'; render(); },
   import() { $('#csv-file').click(); },
@@ -2283,6 +2309,12 @@ const actions = {
   'credit-edit': (el) => openCreditEditor(accountById(el.dataset.id)),
   'credit-statement': (el) => openCreditStatement(accountById(el.dataset.id), el.dataset.fresh === 'true'),
   'credit-payment': (el) => openCreditPayment(accountById(el.dataset.id)),
+  async 'credit-del'(el) {
+    const card = accountById(el.dataset.id);
+    if (!card || !confirm(`¿Eliminar la tarjeta «${card.name}»? Sus compras se conservan sin cuenta y sus abonos mostrarán «Cuenta eliminada».`)) return;
+    await api('/api/accounts/' + card.id, { method: 'DELETE' });
+    $('#dialog').close(); toast('Tarjeta eliminada'); await reload();
+  },
   async 'acc-del'(el) {
     if (!confirm('¿Eliminar esta cuenta? Los movimientos ya registrados se conservan.')) return;
     await api('/api/accounts/' + el.closest('form').dataset.id, { method: 'DELETE' });
@@ -2355,6 +2387,7 @@ const forms = {
       }
       toast('Movimiento guardado');
       await reload();
+      warnOverLimit([movement.accountId]);
     } catch (e) {
       if (form.isConnected && $('#dialog').open) error.textContent = e.message;
       else throw e;
@@ -2591,6 +2624,14 @@ document.addEventListener('change', (e) => {
     syncPreview();
     const item = t.closest('.preview-item');
     item.querySelector('summary').innerHTML = previewSummary(ui.preview[+item.dataset.i]);
+    // El aviso de cupo depende del monto y la tarjeta de todas las compras anteriores del mensaje
+    document.querySelectorAll('.preview-item').forEach((row) => {
+      const i = +row.dataset.i;
+      const it = ui.preview[i];
+      const card = !it.creditAction || it.creditAction === 'purchase' ? accountById(it.accountId) : null;
+      const note = $('.credit-preview-note', row);
+      if (note && card?.type === 'credito' && it.type !== 'transfer') note.outerHTML = creditPurchaseNote(card, i);
+    });
   } else if (t.dataset.retype !== undefined) {
     // Al cambiar gasto/ingreso se actualizan las categorías disponibles
     const sel = t.form.elements.category;

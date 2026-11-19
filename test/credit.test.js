@@ -22,6 +22,13 @@ test('el extracto solo aplica abonos posteriores al corte y avisa hasta cubrir e
   assert.equal(creditStatus(card, transfers.slice(0, 2), '2026-12-08').reminder.daysLeft, -1);
 });
 
+test('la deuda por encima del cupo se informa como sobrecupo', () => {
+  const card = { id: 'visa', balance: -1250, credit: { limit: 1000, cutDay: 18, payDay: 7, remindDays: 3 } };
+  const status = creditStatus(card, [], '2026-11-19');
+  assert.deepEqual([status.available, status.overLimit], [0, 250]);
+  assert.equal(creditStatus({ ...card, balance: -400 }, [], '2026-11-19').overLimit, 0);
+});
+
 test('las fechas sugeridas de corte y pago se ajustan a los meses cortos', () => {
   const card = { id: 'visa', balance: 0, credit: { limit: 100, cutDay: 30, payDay: 31, remindDays: 3 } };
   const february = creditStatus(card, [], '2027-02-28');

@@ -288,6 +288,13 @@ function creditConfig(input, previous) {
   return { limit, cutDay, payDay, remindDays, statement: previous?.statement || null };
 }
 
+/** Últimos 4 dígitos opcionales de una tarjeta, para reconocerla en las notificaciones del banco. */
+function cardDigits(value) {
+  const digits = String(value ?? '').trim();
+  if (digits && !/^\d{4}$/.test(digits)) throw httpError(400, 'Escribe los últimos 4 dígitos de la tarjeta');
+  return digits;
+}
+
 function accountView(account, date = isoDate(new Date())) {
   return { ...account, balanceBase: convertSync(account.balance, account.currency, db.settings.baseCurrency),
     ...(account.type === 'credito' ? { creditStatus: creditStatus(account, db.transfers, date) } : {}) };
@@ -540,8 +547,20 @@ async function ingest(text, source) {
   const mode = source === 'notificacion' ? 'bank' : 'text';
   const { items } = await parseWithAI(text, { baseCurrency: db.settings.baseCurrency, mode, accounts: db.accounts });
   if (!items.length) return { saved: [], message: 'No encontré ningún movimiento en el mensaje.' };
+  // El aviso de un abono a la tarjeta viene del banco que lo debitó; sin cuenta reconocida se usa la predeterminada,
+  // igual que con las compras con débito
+  if (mode === 'bank') for (const it of items) if (it.creditAction === 'payment' && !it.fromAccountId) it.fromAccountId = db.settings.defaultAccountId;
+  if (items.some((it) => it.creditAction && !(it.creditAction === 'purchase' ? it.accountId : it.toAccountId))) {
+    const names = db.accounts.filter((a) => a.type === 'credito').map((a) => a.name);
+    throw httpError(400, !names.length ? 'Primero agrega una tarjeta de crédito en Bolsillo.'
+      : mode === 'bank' ? 'No reconocí la tarjeta. Agrega sus últimos 4 dígitos en Bolsillo → Editar tarjeta.'
+        : `No sé qué tarjeta usar. Nómbrala en el mensaje: ${names.join(', ')}.`);
+  }
   const saved = await addTransactions(items, source);
-  return { saved, message: `Registrado (${saved.length}):\n` + saved.map(summaryLine).join('\n') };
+  const cards = [...new Set(saved.map((tx) => tx.accountId))].map((id) => db.accounts.find((a) => a.id === id && a.type === 'credito')).filter(Boolean);
+  const warnings = cards.map((card) => ({ card, over: creditStatus(card, db.transfers, isoDate(new Date())).overLimit }))
+    .filter(({ over }) => over > 0).map(({ card, over }) => `Aviso: ${card.name} supera el cupo por ${fmt(over, card.currency)}.`);
+  return { saved, message: [`Registrado (${saved.length}):`, ...saved.map(summaryLine), ...warnings].join('\n') };
 }
 
 // ---------- CSV ----------
@@ -873,7 +892,7 @@ async function api(req, res, url) {
       : b.balance === '' || b.balance === undefined ? 0 : Number(b.balance);
     if (!Number.isFinite(balance)) throw httpError(400, 'Saldo inválido');
     const acc = { id: uid(), name, type, currency, balance: Math.round(balance * 100) / 100, createdAt: new Date().toISOString(),
-      ...(credit ? { issuer: String(b.issuer || '').trim().slice(0, 40), credit } : {}) };
+      ...(credit ? { issuer: String(b.issuer || '').trim().slice(0, 40), last4: cardDigits(b.last4), credit } : {}) };
     db.accounts.push(acc);
     if (b.isDefault && !credit) db.settings.defaultAccountId = acc.id;
     save();
@@ -922,6 +941,7 @@ async function api(req, res, url) {
       if (acc.type === 'credito') {
         acc.credit = creditConfig(b, acc.credit);
         if (b.issuer !== undefined) acc.issuer = String(b.issuer).trim().slice(0, 40);
+        if (b.last4 !== undefined) acc.last4 = cardDigits(b.last4);
         if (converting) acc.balance = -creditMoney(b.initialDebt ?? 0, 'La deuda inicial');
       } else if (b.balance !== undefined) {
         const balance = Number(b.balance);
@@ -934,10 +954,8 @@ async function api(req, res, url) {
     }
     if (M === 'DELETE') {
       if (db.accounts.length <= 1) throw httpError(409, 'Debes conservar al menos una cuenta');
-      if (acc.type === 'credito' && (acc.balance !== 0 || acc.credit.statement
-        || db.transactions.some((t) => t.accountId === acc.id) || db.transfers.some((t) => t.toAccountId === acc.id))) {
-        throw httpError(409, 'La tarjeta todavía tiene deuda, un extracto o historial asociado');
-      }
+      // Una tarjeta sin deuda se puede eliminar: sus compras quedan sin cuenta y sus abonos muestran «Cuenta eliminada»
+      if (acc.type === 'credito' && acc.balance < 0) throw httpError(409, 'Paga la deuda de la tarjeta antes de eliminarla');
       db.accounts.splice(i, 1);
       if (db.settings.defaultAccountId === acc.id) db.settings.defaultAccountId = db.accounts.find((a) => a.type !== 'credito')?.id || null;
       // Sus movimientos y recurrentes se conservan sin cuenta, para que una edición posterior no los cobre a otra
@@ -1214,7 +1232,7 @@ async function whatsapp(req, res, url) {
             if (msg.id) for (const tx of out.saved) tx.whatsappId = msg.id;
             replies.push([msg.from, out.message]);
           }
-        } catch { replies.push([msg.from, 'No pude registrar el mensaje.']); }
+        } catch (e) { replies.push([msg.from, e.status === 400 ? e.message : 'No pude registrar el mensaje.']); }
       }
     }
   }

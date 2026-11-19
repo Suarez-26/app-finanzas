@@ -1176,6 +1176,11 @@ pre { padding: 10px 12px; overflow-x: auto; margin: 8px 0 0; }
 .credit-day-field { display: grid; align-content: start; gap: 5px; color: var(--text-2); font-size: 13px; }
 .credit-date-note { text-align: center; margin: 6px 0 12px; }
 .credit-convert { margin-top: 12px; white-space: normal; }
+.credit-over { color: var(--critical-text); background: var(--critical-soft); border-radius: 10px; padding: 8px 10px; }
+.credit-available .plan-progress.over { --progress-color: var(--critical-text); }
+.credit-over-badge { justify-self: start; color: var(--critical-text); background: var(--critical-soft); border-radius: 999px; padding: 4px 10px; }
+.credit-delete { margin-top: 4px; }
+.credit-delete:disabled { opacity: .55; cursor: not-allowed; }
 .transfer-history { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
 .transfer-history h3 { font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin: 0 0 8px; }
 
