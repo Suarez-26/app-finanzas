@@ -285,7 +285,14 @@ function creditConfig(input, previous) {
     throw httpError(400, 'Los días de corte y pago deben estar entre 1 y 31');
   }
   if (!Number.isInteger(remindDays) || remindDays < 0 || remindDays > 30) throw httpError(400, 'El aviso debe programarse entre 0 y 30 días antes');
-  return { limit, cutDay, payDay, remindDays, statement: previous?.statement || null };
+  const pastTerms = [...(previous?.pastTerms || [])];
+  if (previous && (cutDay !== previous.cutDay || payDay !== previous.payDay)) {
+    const [year, month, day] = isoDate(new Date()).split('-').map(Number);
+    const lastDay = new Date(year, month, 0).getDate();
+    const through = year * 12 + month - 1 - Number(day < Math.min(previous.cutDay, lastDay));
+    if (!pastTerms.length || through > pastTerms.at(-1).through) pastTerms.push({ through, cutDay: previous.cutDay, payDay: previous.payDay });
+  }
+  return { limit, cutDay, payDay, remindDays, pastTerms, history: previous?.history || [], statement: previous?.statement || null };
 }
 
 /** Últimos 4 dígitos opcionales de una tarjeta, para reconocerla en las notificaciones del banco. */
@@ -297,7 +304,7 @@ function cardDigits(value) {
 
 function accountView(account, date = isoDate(new Date())) {
   return { ...account, balanceBase: convertSync(account.balance, account.currency, db.settings.baseCurrency),
-    ...(account.type === 'credito' ? { creditStatus: creditStatus(account, db.transfers, date) } : {}) };
+    ...(account.type === 'credito' ? { creditStatus: creditStatus(account, db.transfers, date, db.transactions) } : {}) };
 }
 
 function canConfigureAsCredit(account) {
@@ -320,6 +327,10 @@ async function buildTx(input, source = 'manual', previous) {
   const acc = source === 'csv' ? resolveAccount(input, db.accounts, null) : resolveAccount(input);
   if (input.creditAction === 'purchase' && acc?.type !== 'credito') throw httpError(400, 'Selecciona la tarjeta de crédito de la compra');
   if (acc?.type === 'credito' && type === 'income') throw httpError(400, 'Para pagar la tarjeta, registra un abono desde otra cuenta');
+  const installments = Number(input.installments ?? 1);
+  if (!Number.isInteger(installments) || installments < 1 || installments > 120 || (installments > 1 && acc?.type !== 'credito')) {
+    throw httpError(400, 'Elige de 1 a 120 cuotas para una compra con tarjeta de crédito');
+  }
   const sameAmount = previous?.amount === amount && previous.currency === currency;
   let amountAccount = null;
   if (acc) {
@@ -334,6 +345,7 @@ async function buildTx(input, source = 'manual', previous) {
     amountBase: sameAmount && Number.isFinite(previous.amountBase)
       ? previous.amountBase : Math.round((await convert(amount, currency, db.settings.baseCurrency)) * 100) / 100,
     accountId: acc ? acc.id : null,
+    installments,
     amountAccount,
     description: description || category,
     note: typeof input.note === 'string' ? input.note.trim().slice(0, 500) : '',
@@ -341,12 +353,71 @@ async function buildTx(input, source = 'manual', previous) {
     date: validDate(input.date) ? input.date : isoDate(new Date()),
     tags: cleanTags(input.tags),
     source: input.source || source,
-    createdAt: new Date().toISOString(),
+    createdAt: previous ? previous.createdAt : new Date().toISOString(),
   };
+}
+
+function applyTransferBalances(tr, sign) {
+  const from = db.accounts.find((a) => a.id === tr.fromAccountId);
+  const to = db.accounts.find((a) => a.id === tr.toAccountId);
+  if (from) from.balance = Math.round((from.balance - sign * tr.amount) * 100) / 100;
+  if (to && !tr.includedInInitialDebt) to.balance = Math.round((to.balance + sign * tr.toAmount) * 100) / 100;
+  const statement = tr.legacyCutDate && [to?.credit?.statement, ...(to?.credit?.history || [])].find((st) => st?.cutDate === tr.legacyCutDate);
+  if (statement) {
+    if (sign > 0 && statement.externalPaid < tr.toAmount) throw httpError(409, 'El saldo antiguo del extracto cambió');
+    statement.externalPaid = Math.round((statement.externalPaid - sign * tr.toAmount) * 100) / 100;
+  }
+}
+
+function makeRefund(purchaseId, input, ledger = db.transactions) {
+  const tx = ledger.find((item) => item.id === purchaseId);
+  if (!tx || tx.type !== 'expense' || tx.refundOf || !db.accounts.some((a) => a.id === tx.accountId && a.type === 'credito')) {
+    throw httpError(400, 'Elige una compra de esta tarjeta para la devolución');
+  }
+  const refunds = ledger.filter((item) => item.refundOf === tx.id);
+  const left = (field) => Math.round((tx[field] + refunds.reduce((sum, r) => sum + r[field], 0)) * 100) / 100;
+  const amount = creditMoney(input.amount, 'La devolución');
+  const remaining = left('amount');
+  if (!amount || amount > remaining) throw httpError(400, 'El monto supera el valor de la compra que queda por devolver');
+  if (!validDate(input.date) || input.date < tx.date || input.date > isoDate(new Date())) throw httpError(400, 'Verifica la fecha de la devolución');
+  const portion = (field) => -Math.round(left(field) * amount / remaining * 100) / 100;
+  return { id: uid(), type: 'expense', refundOf: tx.id, description: `Devolución · ${tx.description}`, note: '', tags: [],
+    accountId: tx.accountId, currency: tx.currency, category: tx.category, amount: -amount, amountAccount: portion('amountAccount'),
+    amountBase: portion('amountBase'), date: input.date, createdAt: new Date().toISOString(), source: 'manual' };
+}
+
+function createExternalPayment(b) {
+  const card = db.accounts.find((a) => a.id === b.toAccountId && a.type === 'credito');
+  if (!card || b.creditAction !== 'payment') throw httpError(400, 'Selecciona una tarjeta para el abono externo');
+  if (!validDate(b.date) || b.date > isoDate(new Date())) throw httpError(400, 'Elige la fecha en que hiciste el abono');
+  const amount = creditMoney(b.amount, 'El abono');
+  if (!amount || (b.currency && b.currency !== card.currency)) throw httpError(400, 'Escribe el monto del abono en la moneda de la tarjeta');
+  const includedInInitialDebt = b.includedInInitialDebt === true;
+  const legacyCutDate = b.legacyCutDate || null;
+  if (b.requestId) {
+    if (!/^[0-9a-f]{32}$/.test(b.requestId)) throw httpError(400, 'Identificador de abono inválido');
+    const existing = db.transfers.find((tr) => tr.id === b.requestId);
+    if (existing) {
+      if (existing.external && existing.toAccountId === card.id && existing.date === b.date && existing.amount === amount
+        && existing.includedInInitialDebt === includedInInitialDebt && existing.legacyCutDate === legacyCutDate) return existing;
+      throw httpError(409, 'Ya se guardó otro abono con este identificador');
+    }
+  }
+  const statement = [card.credit.statement, ...(card.credit.history || [])].find((st) => st?.cutDate === legacyCutDate);
+  if (legacyCutDate && (statement?.cutDate !== legacyCutDate || !(statement.externalPaid >= amount) || b.date <= legacyCutDate)) {
+    throw httpError(409, 'Verifica el corte, la fecha y el monto del abono antiguo pendiente de fechar');
+  }
+  const tr = { id: b.requestId || uid(), kind: 'creditPayment', external: true, includedInInitialDebt, legacyCutDate,
+    fromAccountId: null, toAccountId: card.id, amount, toAmount: amount, fromCurrency: card.currency, toCurrency: card.currency,
+    date: b.date, description: `Abono externo a ${card.name}`, createdAt: new Date().toISOString() };
+  applyTransferBalances(tr, 1);
+  db.transfers.push(tr);
+  return tr;
 }
 
 /** Mueve saldo entre dos cuentas. Con toAccountId «__new__» crea primero el bolsillo de destino. */
 async function createTransfer(b) {
+  if (b.fromAccountId === '__external__') return createExternalPayment(b);
   const from = db.accounts.find((a) => a.id === (b.fromAccountId || (b.creditAction === 'payment' ? null : db.settings.defaultAccountId)));
   let to = db.accounts.find((a) => a.id === b.toAccountId);
   const newName = b.toAccountId === '__new__' ? String(b.toAccountName || '').trim().slice(0, 40) : '';
@@ -377,8 +448,7 @@ async function createTransfer(b) {
     date: validDate(b.date) ? b.date : isoDate(new Date()),
     createdAt: new Date().toISOString(),
   };
-  from.balance = Math.round((from.balance - tr.amount) * 100) / 100;
-  to.balance = Math.round((to.balance + tr.toAmount) * 100) / 100;
+  applyTransferBalances(tr, 1);
   db.transfers.push(tr);
   return tr;
 }
@@ -534,9 +604,9 @@ async function decideChatDraft(id, decision) {
 }
 
 function summaryLine(tx) {
-  if (tx.fromAccountId) {
+  if (tx.toAccountId) {
     const name = (id) => db.accounts.find((a) => a.id === id)?.name || 'cuenta';
-    return `${tx.kind === 'creditPayment' ? 'Abono' : 'Transferencia'} ${fmt(tx.amount, tx.fromCurrency)} ${name(tx.fromAccountId)} → ${name(tx.toAccountId)} (${tx.date})`;
+    return `${tx.kind === 'creditPayment' ? 'Abono' : 'Transferencia'} ${fmt(tx.amount, tx.fromCurrency)} ${tx.external ? 'Cuenta externa' : name(tx.fromAccountId)} → ${name(tx.toAccountId)} (${tx.date})`;
   }
   const sign = tx.type === 'income' ? '+' : '-';
   return `${sign}${fmt(tx.amount, tx.currency)} ${tx.description} (${tx.category}, ${tx.date})`;
@@ -565,12 +635,13 @@ async function ingest(text, source) {
 
 // ---------- CSV ----------
 
-const CSV_COLUMNS = ['fecha', 'tipo', 'descripcion', 'categoria', 'monto', 'moneda', 'monto_base', 'etiquetas', 'origen', 'cuenta'];
+const CSV_COLUMNS = ['fecha', 'tipo', 'descripcion', 'categoria', 'monto', 'moneda', 'monto_base', 'etiquetas', 'origen', 'cuenta', 'cuotas', 'id_movimiento', 'compra_original'];
 const csvCell = (v) => { const s = String(v ?? ''); return /[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
 
 function exportCsv() {
   const rows = [...db.transactions].sort((a, b) => b.date.localeCompare(a.date)).map((t) =>
-    [t.date, t.type === 'income' ? 'ingreso' : 'gasto', t.description, t.category, t.amount, t.currency, t.amountBase, t.tags.join(' '), t.source, db.accounts.find((a) => a.id === t.accountId)?.name ?? ''].map(csvCell).join(','));
+    [t.date, t.type === 'income' ? 'ingreso' : 'gasto', t.description, t.category, t.amount, t.currency, t.amountBase, t.tags.join(' '), t.source,
+      db.accounts.find((a) => a.id === t.accountId)?.name ?? '', t.installments || '', t.id, t.refundOf || ''].map(csvCell).join(','));
   return '﻿' + [CSV_COLUMNS.join(','), ...rows].join('\r\n');
 }
 
@@ -607,6 +678,7 @@ const HEADER_ALIASES = {
   currency: ['moneda', 'currency', 'divisa'],
   tags: ['etiquetas', 'tags', 'etiqueta'],
   account: ['cuenta', 'account'],
+  installments: ['cuotas'], exportId: ['id_movimiento'], refundOf: ['compra_original'],
 };
 
 function parseCsvAmount(s) {
@@ -655,6 +727,7 @@ async function importCsv(text, preview = false) {
     if (get('date') && !validDate(date)) { skipped++; continue; }
     items.push({
       type, amount: Math.abs(raw), currency: get('currency') || undefined, description: get('description'),
+      installments: get('installments') || 1, exportId: get('exportId'), refundOf: ownExport && get('refundOf'),
       category: get('category'), date: date || undefined, tags: get('tags'),
       ...(get('account') ? { account: get('account') } : {}),
     });
@@ -666,14 +739,36 @@ async function importCsv(text, preview = false) {
     if (tx.csvUndatedKey) count(tx.csvUndatedKey);
   }
   const additions = [];
+  const linked = new Map();
+  const referenced = new Set(items.filter((item) => item.refundOf).map((item) => item.refundOf));
+  const matched = new Set();
+  const ledger = [...db.transactions];
   let duplicates = 0;
-  for (const item of items) {
+  for (const item of items.filter((row) => !row.refundOf)) {
     const tx = await buildTx(item, 'csv');
     const key = item.date ? movementKey(tx) : 'sin-fecha:' + crypto.createHash('sha256').update(movementKey({ ...tx, date: null })).digest('hex');
     const remaining = counts.get(key) || 0;
-    if (remaining) { counts.set(key, remaining - 1); duplicates++; continue; }
+    if (remaining) {
+      if (referenced.has(item.exportId)) {
+        const matches = db.transactions.filter((entry) => !matched.has(entry.id) && movementKey(entry) === key);
+        const match = matches.find((entry) => entry.id === item.exportId) || matches[0];
+        if (match) { linked.set(item.exportId, match.id); matched.add(match.id); }
+      }
+      counts.set(key, remaining - 1); duplicates++; continue;
+    }
     if (!item.date) tx.csvUndatedKey = key;
     additions.push(tx);
+    ledger.push(tx);
+    if (item.exportId) linked.set(item.exportId, tx.id);
+  }
+  for (const item of items.filter((row) => row.refundOf)) {
+    const purchaseId = linked.get(item.refundOf) || item.refundOf;
+    const match = db.transactions.find((tx) => !matched.has(tx.id) && tx.refundOf === purchaseId && tx.amount === -item.amount && tx.date === item.date);
+    if (match) { matched.add(match.id); duplicates++; continue; }
+    if (!ledger.some((entry) => entry.id === purchaseId)) { skipped++; continue; }
+    const refund = makeRefund(purchaseId, item, ledger);
+    additions.push(refund);
+    ledger.push(refund);
   }
   if (!preview && additions.length) {
     db.transactions.push(...additions);
@@ -737,7 +832,7 @@ async function loadDemo() {
         { id: uid(), description: 'Hospedaje', amount: Math.round(900000 * k), paidBy: 'Yo', participants: ['Yo', 'Ana', 'Luis'], date: day(3) },
         { id: uid(), description: 'Gasolina y peajes', amount: Math.round(240000 * k), paidBy: 'Ana', participants: ['Yo', 'Ana', 'Luis'], date: day(3) },
         { id: uid(), description: 'Cena', amount: Math.round(180000 * k), paidBy: 'Luis', participants: ['Yo', 'Luis'], date: day(2) },
-      ],
+      ].map((expense) => ({ ...expense, createdAt: today.toISOString() })),
     });
   }
   save();
@@ -805,13 +900,27 @@ function publicState() {
 
 const findList = (code) => { const l = db.lists.find((x) => x.code === code); if (!l) throw httpError(404, 'No encontramos esa lista. Revisa el enlace o pide uno nuevo.'); return l; };
 
+// Deshacer recupera el registro original, incluida la hora que asignó el servidor.
+const deletedMovements = new Map();
+function undoDeletion(collection, record) {
+  const token = uid();
+  const key = collection + '/' + record.id;
+  deletedMovements.set(key, { token, record, baseCurrency: db.settings.baseCurrency });
+  setTimeout(() => {
+    if (deletedMovements.get(key)?.token === token) deletedMovements.delete(key);
+  }, 10 * 60_000).unref();
+  return { ok: true, undoToken: token };
+}
+
 function listExpense(list, b) {
   const amount = Number(b.amount);
   if (!Number.isFinite(amount) || amount <= 0) throw httpError(400, 'Escribe un monto mayor que 0.');
   if (!list.members.includes(b.paidBy)) throw httpError(400, 'Quien pagó debe ser miembro de la lista');
   const participants = (b.participants || []).filter((p) => list.members.includes(p));
   if (!participants.length) throw httpError(400, 'Elige al menos un participante');
-  return { id: uid(), description: String(b.description || 'Gasto').trim().slice(0, 80), amount, paidBy: b.paidBy, participants, settlement: !!b.settlement, date: validDate(b.date) ? b.date : isoDate(new Date()) };
+  const now = new Date();
+  return { id: uid(), description: String(b.description || 'Gasto').trim().slice(0, 80), amount, paidBy: b.paidBy, participants,
+    settlement: !!b.settlement, date: validDate(b.date) ? b.date : isoDate(now), createdAt: now.toISOString() };
 }
 
 async function api(req, res, url) {
@@ -906,13 +1015,24 @@ async function api(req, res, url) {
     if (!validDate(cutDate) || cutDate > now || !validDate(dueDate) || dueDate <= cutDate) {
       throw httpError(400, 'El corte debe haber ocurrido y el vencimiento debe ser posterior al corte');
     }
-    if (acc.credit.statement && cutDate < acc.credit.statement.cutDate) throw httpError(409, 'Ya hay un extracto con una fecha de corte más reciente');
     if (total == null || total === '') throw httpError(400, 'Escribe el total del extracto');
     const due = creditMoney(total, 'El total');
     const min = minimum == null || minimum === '' ? null : creditMoney(minimum, 'El pago mínimo');
-    const other = creditMoney(externalPaid ?? 0, 'El abono externo');
+    const saved = [...(acc.credit.history || []), acc.credit.statement].filter(Boolean);
+    const prior = saved.find((st) => st.cutDate.slice(0, 7) === cutDate.slice(0, 7));
+    const other = prior?.externalPaid || 0;
+    if (externalPaid != null && creditMoney(externalPaid, 'El abono externo') !== other) {
+      throw httpError(400, 'Usa Registrar abono y elige Cuenta externa para indicar la fecha del pago');
+    }
     if (min !== null && min > due) throw httpError(400, 'El pago mínimo no puede superar el total');
-    acc.credit.statement = { cutDate, dueDate, total: due, minimum: min, externalPaid: other };
+    if (prior && prior.cutDate !== cutDate) {
+      for (const tr of db.transfers) if (tr.toAccountId === acc.id && tr.legacyCutDate === prior.cutDate) tr.legacyCutDate = cutDate;
+    }
+    const statements = saved.filter((st) => st !== prior);
+    statements.push({ cutDate, dueDate, total: due, minimum: min, externalPaid: other });
+    statements.sort((a, b) => a.cutDate.localeCompare(b.cutDate));
+    acc.credit.statement = statements.pop();
+    acc.credit.history = statements;
     save();
     return send(res, 200, accountView(acc, now));
   }
@@ -966,6 +1086,34 @@ async function api(req, res, url) {
     }
   }
 
+  if ((m = p.match(/^\/api\/(transactions|transfers)\/(\w+)\/restore$/)) && M === 'POST') {
+    const { undoToken } = await readJson(req);
+    const deleted = deletedMovements.get(m[1] + '/' + m[2]);
+    if (!deleted || deleted.token !== undoToken) throw httpError(404, 'Ya no se puede deshacer esta eliminación');
+    const collection = db[m[1]];
+    if (collection.some((item) => item.id === m[2])) return send(res, 200, { ok: true });
+    const record = { ...deleted.record };
+    if (m[1] === 'transfers') {
+      if (!db.accounts.some((a) => a.id === record.toAccountId) || (!record.external && !db.accounts.some((a) => a.id === record.fromAccountId))) {
+        throw httpError(409, 'Una de las cuentas de este movimiento ya no existe');
+      }
+      applyTransferBalances(record, 1);
+    } else {
+      if (record.refundOf) {
+        const refund = makeRefund(record.refundOf, { amount: -record.amount, date: record.date });
+        Object.assign(record, { accountId: refund.accountId, category: refund.category, amountAccount: refund.amountAccount, amountBase: refund.amountBase });
+      }
+      if (record.accountId && !db.accounts.some((a) => a.id === record.accountId)) {
+        record.accountId = null;
+        record.amountAccount = null;
+      }
+      if (db.settings.baseCurrency !== deleted.baseCurrency) record.amountBase = Math.round((await convert(record.amount, record.currency, db.settings.baseCurrency)) * 100) / 100;
+      applyTxAccount(record, 1);
+    }
+    collection.push(record);
+    save();
+    return send(res, 200, { ok: true });
+  }
   if (p === '/api/transfers' && M === 'POST') {
     const tr = await createTransfer(await readJson(req));
     save();
@@ -975,14 +1123,28 @@ async function api(req, res, url) {
     const i = db.transfers.findIndex((t) => t.id === m[1]);
     if (i < 0) throw httpError(404, 'Esa transferencia ya no existe. Recarga Bolsillo para ver la lista al día.');
     const [tr] = db.transfers.splice(i, 1);
-    const from = db.accounts.find((a) => a.id === tr.fromAccountId);
-    const to = db.accounts.find((a) => a.id === tr.toAccountId);
-    if (from) from.balance = Math.round((from.balance + tr.amount) * 100) / 100;
-    if (to) to.balance = Math.round((to.balance - tr.toAmount) * 100) / 100;
+    applyTransferBalances(tr, -1);
     save();
-    return send(res, 200, { ok: true });
+    return send(res, 200, undoDeletion('transfers', tr));
   }
 
+  if ((m = p.match(/^\/api\/transactions\/(\w+)\/refunds$/)) && M === 'POST') {
+    const input = await readJson(req);
+    if (input.requestId) {
+      if (!/^[0-9a-f]{32}$/.test(input.requestId)) throw httpError(400, 'Identificador de devolución inválido');
+      const existing = db.transactions.find((item) => item.id === input.requestId);
+      if (existing) {
+        if (existing.refundOf === m[1] && existing.amount === -Number(input.amount) && existing.date === input.date) return send(res, 200, existing);
+        throw httpError(409, 'Ya se guardó otro movimiento con este identificador');
+      }
+    }
+    const refund = makeRefund(m[1], input);
+    if (input.requestId) refund.id = input.requestId;
+    db.transactions.push(refund);
+    applyTxAccount(refund);
+    save();
+    return send(res, 201, refund);
+  }
   if (p === '/api/transactions' && M === 'POST') {
     const b = await readJson(req);
     const saved = await addTransactions(Array.isArray(b.items) ? b.items : [b], b.source);
@@ -991,13 +1153,26 @@ async function api(req, res, url) {
   if ((m = p.match(/^\/api\/transactions\/(\w+)$/))) {
     const i = db.transactions.findIndex((t) => t.id === m[1]);
     if (i < 0) throw httpError(404, 'Ese movimiento ya no existe. Recarga Bolsillo para ver la lista al día.');
+    const refunds = db.transactions.filter((tx) => tx.refundOf === m[1]);
+    if (refunds.length && M === 'DELETE') {
+      throw httpError(409, 'Para eliminar la compra, elimina primero sus devoluciones vinculadas');
+    }
+    if (M === 'PUT' && db.transactions[i].refundOf) throw httpError(409, 'Para corregir la devolución, elimínala y regístrala de nuevo');
     if (M === 'PUT') {
       const old = db.transactions[i];
       // Un movimiento que no tenía cuenta sigue sin cuenta salvo que la edición la indique
       const tx = await buildTx({ accountId: null, ...old, ...(await readJson(req)) }, old.source, old);
+      if (refunds.length && (tx.amount !== old.amount || tx.accountId !== old.accountId || tx.currency !== old.currency
+        || refunds.some((refund) => tx.date > refund.date))) {
+        throw httpError(409, 'Revisa las devoluciones vinculadas antes de cambiar los importes, la tarjeta o la fecha de esta compra');
+      }
+      for (const refund of refunds) {
+        refund.description = `Devolución · ${tx.description}`;
+        refund.category = tx.category;
+      }
       applyTxAccount(old, -1);
       applyTxAccount(tx, 1);
-      db.transactions[i] = { ...old, ...tx, id: old.id, source: old.source, createdAt: old.createdAt };
+      db.transactions[i] = { ...old, ...tx, id: old.id, source: old.source };
       save();
       return send(res, 200, db.transactions[i]);
     }
@@ -1005,7 +1180,7 @@ async function api(req, res, url) {
       const [old] = db.transactions.splice(i, 1);
       applyTxAccount(old, -1);
       save();
-      return send(res, 200, { ok: true });
+      return send(res, 200, undoDeletion('transactions', old));
     }
   }
 
@@ -1044,7 +1219,8 @@ async function api(req, res, url) {
       const value = planAmount(amount);
       const total = plan.contributions.reduce((sum, entry) => sum + entry.amount, 0);
       if (total + value > Number.MAX_SAFE_INTEGER / 100) throw httpError(400, 'El aporte supera el monto permitido');
-      plan.contributions.push({ amount: value, date: isoDate(new Date()) });
+      const now = new Date();
+      plan.contributions.push({ amount: value, date: isoDate(now), createdAt: now.toISOString() });
       save();
       return send(res, 201, plan);
     }
@@ -1162,6 +1338,7 @@ async function api(req, res, url) {
 
   if (p === '/api/demo' && M === 'POST') { await loadDemo(); return send(res, 200, { ok: true }); }
   if (p === '/api/reset' && M === 'POST') {
+    deletedMovements.clear();
     const settings = { ...db.settings, defaultAccountId: 'efectivo' };
     db = { ...freshDb(), settings };
     db.accounts[0].currency = settings.baseCurrency;

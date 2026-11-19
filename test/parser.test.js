@@ -71,5 +71,8 @@ assert.deepEqual(bank('Bancolombia: Compraste $45.900 en RAPPI con tu T.Deb *555
 const paid = p('Bancolombia: Pagaste $200.000 a tu T.Cred *1234 desde Ahorros', { bank: true, accounts: cards });
 assert.deepEqual(paid.map((i) => [i.type, i.creditAction, i.fromAccountId, i.toAccountId]), [['transfer', 'payment', 'ahorros', 'visa']]);
 n += 7;
+const deferred = p('compré una nevera por 600 mil con la tarjeta de crédito Visa a 6 cuotas', { accounts: cards });
+assert.deepEqual(deferred.map((it) => [it.amount, it.installments, it.accountId]), [[600000, 6, 'visa']]);
+n++;
 
 console.log(process.exitCode ? 'Hay pruebas fallidas' : `OK: ${n} casos del parser`);

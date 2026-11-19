@@ -170,7 +170,12 @@ En **Inicio → Mis cuentas → + Tarjeta**, registra el cupo, la deuda inicial 
 
 - **Compra por texto o voz:** «Pagué 80 mil en Éxito con la tarjeta de crédito Bancolombia». Registra el gasto y ocupa cupo sin descontar de una cuenta de ahorros.
 - **Abono:** «Aboné 30 mil a la tarjeta de crédito Bancolombia desde Ahorros». También puedes usar **Registrar abono** en la tarjeta. El dinero sale de Ahorros y reduce la deuda, sin volver a contarse como gasto.
-- **Extracto y aviso:** confirma las fechas y el total original del banco en **Extracto vigente**. Bolsillo resta los abonos a la tarjeta registrados después de la fecha de corte y los que indiques como externos. Inicio muestra el monto pendiente desde la antelación configurada y hasta cubrirlo.
+- **Abono desde una cuenta externa.** En **Registrar abono**, elige **Cuenta externa** e indica el monto y la fecha del pago. El abono reduce la deuda y libera cupo. Si la deuda inicial de la tarjeta ya incluía ese pago, marca **Ya incluido en la deuda inicial**.
+- **Extracto y pago mínimo.** Confirma el total, las fechas de corte y vencimiento y el mínimo que indica el banco. Bolsillo suma los abonos posteriores al corte. Los pagos realizados el día del vencimiento cuentan a tiempo. La tarjeta muestra el estado del mínimo y el saldo pendiente del extracto.
+- **Abonos antiguos sin fecha.** Elige **Fechar un abono antiguo** al registrar el pago desde una cuenta externa. Puedes asignar fechas distintas por partes si el importe anterior agrupaba varios pagos.
+- **Compras a cuotas.** Abre la tarjeta, pulsa **Registrar compra** y elige el número de cuotas. La compra completa ocupa cupo una vez. El primer cobro entra en el corte que incluye la fecha de compra y cada cuota siguiente entra en un corte mensual. El último pago absorbe la diferencia de redondeo. Las estimaciones distribuyen el capital sin intereses. Al confirmar el total facturado por el banco, ese valor pasa a ser el importe del corte.
+- **Historial.** En **Extractos anteriores** puedes abrir cada corte, consultar sus compras, cuotas y abonos, o agregar un extracto del banco que falte. Los abonos registrados durante el período y los aplicados después del cierre se muestran por separado. **Próximos pagos estimados** muestra las cuotas aún por facturar.
+- **Devoluciones.** Abre el detalle de la compra y pulsa **Registrar devolución**. El importe recupera cupo, reduce el gasto de la categoría y aparece como crédito en el corte correspondiente a la fecha de devolución.
 
 ## Categorías personalizadas
 

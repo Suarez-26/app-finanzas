@@ -37,6 +37,100 @@ async function launch(dataDir, restore = '') {
   };
 }
 
+test('la hora del registro proviene del servidor y se conserva al editar y deshacer', { timeout: 20000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'finanzas-hora-'));
+  let app;
+  try {
+    app = await launch(root);
+    const start = Date.now();
+    const date = '2025-01-01';
+    const forged = { createdAt: '2000-01-01T00:00:00.000Z' };
+    const checkTime = (entry) => assert.ok(Date.parse(entry.createdAt) >= start && Date.parse(entry.createdAt) <= Date.now());
+    const { saved: [tx] } = await app.call('/api/transactions', { amount: 2500, date, ...forged });
+    checkTime(tx);
+    const edited = await app.call('/api/transactions/' + tx.id, { date: '2025-01-02', amount: 4000, ...forged }, 'PUT');
+    assert.equal(edited.createdAt, tx.createdAt);
+    assert.equal(edited.date, '2025-01-02');
+    const card = await app.call('/api/credit-cards', { name: 'Visa', limit: 100000, initialDebt: 5000, cutDay: 10, payDay: 20 });
+    const payment = await app.call('/api/transfers', { fromAccountId: '__external__', toAccountId: card.id,
+      date, creditAction: 'payment', amount: 1000, ...forged });
+    checkTime(payment);
+    const beforeUndo = await app.call('/api/state');
+    for (const [collection, original] of [['transactions', edited], ['transfers', payment]]) {
+      const url = '/api/' + collection + '/' + original.id;
+      const { undoToken } = await app.call(url, undefined, 'DELETE');
+      await app.call(url + '/restore', { undoToken, ...forged });
+      await app.call(url + '/restore', { undoToken });
+      const state = await app.call('/api/state');
+      assert.deepEqual(state[collection], beforeUndo[collection]);
+      assert.equal(state.accounts.find((a) => a.id === card.id).creditStatus.debt, 4000);
+      assert.equal(state.accounts.find((a) => a.id === 'efectivo').balance, -4000);
+    }
+    const list = await app.call('/api/lists', { name: 'Viaje', members: ['Ana', 'Luis'] });
+    for (const settlement of [false, true]) {
+      const result = await app.call('/api/lists/' + list.code + '/expenses', { amount: 50, paidBy: 'Ana', participants: ['Luis'], date, settlement, ...forged });
+      checkTime(result.expenses.at(-1));
+    }
+    const goal = await app.call('/api/plans', { kind: 'goal', name: 'Ahorro', amount: 100 });
+    const result = await app.call('/api/plans/' + goal.id + '/contributions', { amount: 10, ...forged });
+    checkTime(result.contributions[0]);
+    const plan = await app.call('/api/plans/' + goal.id, { name: 'Nueva meta', amount: 150, contributions: [forged] }, 'PUT');
+    assert.deepEqual(plan.contributions, result.contributions);
+    await app.close();
+    app = undefined;
+    const file = join(root, 'db.json');
+    const old = JSON.parse(await readFile(file, 'utf8'));
+    delete old.transactions[0].createdAt;
+    await writeFile(file, JSON.stringify(old));
+    app = await launch(root);
+    const legacy = await app.call('/api/transactions/' + tx.id, { description: 'Registro antiguo', ...forged }, 'PUT');
+    assert.equal(legacy.createdAt, undefined);
+  } finally {
+    if (app) await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('historial por tarjeta, compras diferidas, abonos y devoluciones sobreviven al reinicio', { timeout: 20000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'finanzas-cortes-'));
+  let app;
+  try {
+    app = await launch(root);
+    const card = await app.call('/api/credit-cards', { name: 'Visa', limit: 500000, cutDay: 15, payDay: 25 });
+    const fetchCard = async () => (await app.call('/api/accounts')).find((a) => a.id === card.id);
+    const statement = (cutDate, dueDate, total) => app.call('/api/accounts/' + card.id + '/statement', { cutDate, dueDate, total }, 'PUT');
+    const { saved: [purchase] } = await app.call('/api/transactions', { amount: 300000, date: '2025-01-15', description: 'Nevera', accountId: card.id, installments: 3 });
+    assert.equal((await fetchCard()).creditStatus.available, 200000);
+    await statement('2025-02-15', '2025-02-25', 100000);
+    await statement('2025-01-15', '2025-01-25', 100000);
+    await statement('2025-01-15', '2025-01-25', 100000);
+    await app.call('/api/transfers', { creditAction: 'payment', fromAccountId: '__external__', toAccountId: card.id, date: '2025-01-25', amount: 80000 });
+    await app.call('/api/transactions/' + purchase.id + '/refunds', { amount: 40000, date: '2025-03-03' });
+    await assert.rejects(app.call('/api/transactions/' + purchase.id + '/refunds', { amount: 270000, date: '2025-03-04' }), /400/);
+    const csv = await app.call('/api/export.csv');
+    assert.equal((await app.call('/api/import/preview', csv)).duplicates, 2);
+    await app.call('/api/credit-cards/' + card.id, { limit: 600000, cutDay: 18 }, 'PUT');
+    await app.close();
+    app = await launch(root);
+    const st = (await fetchCard()).creditStatus;
+    assert.deepEqual(st.history.map((s) => [s.cutDate, s.total, s.pending]), [
+      ['2025-01-15', 100000, 20000], ['2025-02-15', 100000, 100000],
+    ]);
+    assert.deepEqual(st.statement.purchases.map((r) => r.amount), [100000, -40000]);
+    assert.equal(st.statement.pending, 60000);
+    assert.equal(st.statement.cutDate, '2025-03-15');
+    assert.equal(st.debt, 180000);
+    assert.equal(st.available, 420000);
+    assert.equal(st.history[0].payments.length, 1);
+    assert.equal(st.history[1].postedPayments.length, 1);
+    assert.equal(st.history[1].payments.length, 0);
+    assert.equal((await app.call('/api/state')).transactions.length, 2);
+  } finally {
+    if (app) await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('CSV, recurrentes, guardado y restauración en un destino vacío', { timeout: 20000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'finanzas-test-'));
   const source = join(root, 'source');
@@ -202,6 +296,57 @@ test('compras, abonos y extracto de crédito conservan cupo, efectivo y recordat
     state = await app.call('/api/state');
     assert.equal(state.accounts.find((a) => a.id === card.id).creditStatus.statement.pending, 30000);
     assert.equal(state.transactions.length, 1);
+  } finally {
+    if (app) await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('abonos externos con fecha, reintento y conciliación de un extracto antiguo', { timeout: 20000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'finanzas-abono-externo-'));
+  let app;
+  try {
+    app = await launch(root);
+    const card = await app.call('/api/credit-cards', { name: 'Visa', limit: 500000, initialDebt: 100000, cutDay: 1, payDay: 15 });
+    const path = '/api/accounts/' + card.id + '/statement';
+    const statement = { cutDate: '2025-01-01', dueDate: '2025-01-15', total: 100000, minimum: 20000 };
+    await app.call(path, statement, 'PUT');
+    await app.close();
+    app = undefined;
+    const file = join(root, 'db.json');
+    const old = JSON.parse(await readFile(file, 'utf8'));
+    old.accounts.find((a) => a.id === card.id).credit.statement.externalPaid = 5000;
+    await writeFile(file, JSON.stringify(old));
+    app = await launch(root);
+    const balances = async () => {
+      const state = await app.call('/api/state');
+      const status = state.accounts.find((a) => a.id === card.id).creditStatus;
+      assert.equal(state.accounts.find((a) => a.id === 'efectivo').balance, 0);
+      assert.equal(state.transactions.length, 0);
+      return [status.debt, status.available, status.statement.pending, status.statement.minimumStatus, state.transfers.length];
+    };
+    const external = { creditAction: 'payment', fromAccountId: '__external__', toAccountId: card.id,
+      amount: 15000, date: '2025-01-15', requestId: 'a'.repeat(32) };
+    const [first, retry] = await Promise.all([app.call('/api/transfers', external), app.call('/api/transfers', external)]);
+    assert.equal(first.id, retry.id);
+    assert.deepEqual(await balances(), [85000, 415000, 80000, 'unknown', 1]);
+    const historical = { ...external, requestId: 'b'.repeat(32), amount: 5000, includedInInitialDebt: true, legacyCutDate: statement.cutDate };
+    const dated = await app.call('/api/transfers', historical);
+    await app.call(path, statement, 'PUT');
+    assert.deepEqual(await balances(), [85000, 415000, 80000, 'onTime', 2]);
+    await app.call('/api/transfers/' + dated.id, undefined, 'DELETE');
+    assert.deepEqual(await balances(), [85000, 415000, 80000, 'unknown', 1]);
+    const later = await app.call('/api/transfers', { ...historical, includedInInitialDebt: false, date: '2025-01-16' });
+    assert.deepEqual(await balances(), [80000, 420000, 80000, 'late', 2]);
+    await app.close();
+    app = await launch(root);
+    assert.deepEqual(await balances(), [80000, 420000, 80000, 'late', 2]);
+    await app.call('/api/transfers/' + first.id, undefined, 'DELETE');
+    assert.deepEqual(await balances(), [95000, 405000, 95000, 'overdue', 1]);
+    await app.call(path, { ...statement, cutDate: '2025-02-01', dueDate: '2025-02-15' }, 'PUT');
+    await app.call('/api/transfers/' + later.id, undefined, 'DELETE');
+    assert.deepEqual(await balances(), [100000, 400000, 100000, 'overdue', 0]);
+    await assert.rejects(app.call('/api/transfers', { ...external, date: '2099-01-01' }), /400/);
   } finally {
     if (app) await app.close();
     await rm(root, { recursive: true, force: true });

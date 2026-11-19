@@ -605,7 +605,6 @@ body:has(.dialog[open]) .toasts, .dialog .toasts { bottom: calc(16px + env(safe-
 .date-badge b { font: 700 17px/1 var(--display); }
 .date-badge small { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }
 .date-badge.off { background: var(--surface-2); color: var(--muted); }
-.record-row > .grow { display: flex; align-items: center; gap: 12px; }
 .record-actions { gap: 4px; }
 @media (max-width: 520px) {
   .record-row { flex-wrap: wrap; gap: 6px 12px; }
@@ -616,15 +615,21 @@ body:has(.dialog[open]) .toasts, .dialog .toasts { bottom: calc(16px + env(safe-
 }
 
 /* ---------- Movimientos ---------- */
-.movement-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; margin-bottom: 12px; }
-.movement-filter { padding-inline: 14px; border: 1.5px solid var(--line); background: var(--surface); }
+.movement-toolbar { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-bottom: 14px; }
+.movement-toolbar .movement-search { border-color: transparent; border-radius: var(--r-pill); background: var(--surface-2); min-height: 48px; padding-inline: 18px; }
+.movement-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.movement-types { border-radius: var(--r-pill); min-width: 0; }
+.movement-types button { border-radius: var(--r-pill); padding-inline: 13px; }
+.movement-filter { padding-inline: 13px; border: 0; border-radius: var(--r-pill); background: var(--surface-2); flex: none; }
 .movement-filter.is-active { color: var(--accent-text); background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
-@media (max-width: 420px) { .movement-filter .label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); } }
+@media (max-width: 350px) { .movement-filter .label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); } }
 .active-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 12px; }
 .active-filters .chip { min-height: 34px; padding: 5px 12px; font-size: 13px; background: var(--accent-soft); border-color: transparent; color: var(--accent-text); }
 .active-filters .chip .i { color: currentColor; }
-.tx-summary { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: 4px 6px 0; font-size: 13px; color: var(--muted); }
-.tx-summary b { font-weight: 600; margin-left: 8px; }
+.tx-summary { display: grid; gap: 2px; margin: 4px 6px 0; }
+.tx-summary strong { font-size: 17px; font-weight: 700; color: var(--text); }
+.tx-summary strong small { font-size: 13px; font-weight: 500; color: var(--muted); }
+.tx-summary .num { font-size: 15px; font-weight: 600; }
 .day { display: flex; justify-content: space-between; font-size: 13px; font-weight: 600; color: var(--muted); padding: 20px 8px 8px; }
 .day .pos { color: var(--in); }
 .group { position: relative; overflow: hidden; background: var(--surface); border: 1px solid var(--line); border-radius: 24px; padding: 4px 6px; box-shadow: var(--shadow-card); }
@@ -958,6 +963,13 @@ label > .select-trigger { margin-top: 0; }
 .plan-history { display: flex; align-items: center; justify-content: space-between; gap: 6px; text-align: center; background: var(--surface-2); border-radius: 16px; padding: 4px; }
 .plan-history strong::first-letter { text-transform: uppercase; }
 .plan-contributions { display: grid; gap: 8px; padding: 14px; border-radius: 16px; background: var(--surface-2); }
+.movement-disclosure > summary { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; list-style: none; }
+.movement-disclosure > summary::-webkit-details-marker { display: none; }
+.movement-disclosure > summary > .num { margin-inline-start: auto; }
+.movement-disclosure > summary > .i { width: 16px; height: 16px; flex: none; color: var(--muted); }
+.movement-disclosure[open] > summary > .i { transform: rotate(180deg); }
+.movement-disclosure > .tx-ticket-meta { padding-block: 8px; }
+[data-installment-field][hidden] { display: none; }
 .plan-amount-label { display: block; text-align: center; color: var(--muted); font-size: 14px; }
 .plan-amount-label small { font-size: 11px; }
 .plan-amount-field { margin: 10px 0 22px; font: 600 clamp(36px, 10vw, 56px)/1.2 var(--display); }
