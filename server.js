@@ -533,14 +533,19 @@ function stageChatDraft(proposal, snapshot, today) {
       const currency = typeof row?.currency === 'string' ? row.currency.trim().toUpperCase() || baseCurrency : baseCurrency;
       if (!description || !positive(row.amount) || !Object.hasOwn(FALLBACK_RATES, currency)) return null;
       const category = EXPENSE_CATEGORIES.includes(row.category) ? row.category : categorize(description, 'expense');
-      const acc = resolveAccount({ account: row.account }, snapshot.accounts, snapshot.settings.defaultAccountId);
+      const defaultId = row.accountId || row.account ? null : snapshot.settings.defaultAccountId;
+      const acc = resolveAccount(row, snapshot.accounts, defaultId);
+      if ((!acc && (row.accountId || row.account)) || (row.creditAction === 'purchase' && acc?.type !== 'credito')) return null;
       const accountFields = acc ? { accountId: acc.id, account: acc.name } : {};
       if (draft.action === 'recurring') {
         if (!['daily', 'weekly', 'monthly', 'yearly'].includes(row.frequency) || !validDate(row.date) || row.date < date) return null;
         draft.items.push({ description, amount: row.amount, currency, category, date: row.date, frequency: row.frequency, recordToday: row.date === date, ...accountFields });
       } else {
         if (row.date && !validDate(row.date)) return null;
-        draft.items.push({ description, amount: row.amount, currency, category, date: row.date || date, ...accountFields });
+        const installments = row.installments ?? 1;
+        if (!Number.isInteger(installments) || installments < 1 || installments > 120 || (installments > 1 && acc?.type !== 'credito')) return null;
+        draft.items.push({ description, amount: row.amount, currency, category, date: row.date || date, ...accountFields,
+          ...(acc?.type === 'credito' ? { creditAction: 'purchase', installments } : {}) });
       }
     }
   }

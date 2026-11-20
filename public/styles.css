@@ -449,6 +449,7 @@ button.chip[aria-pressed="true"] { background: var(--accent-soft); color: var(--
   display: grid; gap: 8px; width: min(460px, calc(100vw - 24px)); pointer-events: none;
 }
 @media (max-width: 860px) { .toasts { bottom: calc(96px + env(safe-area-inset-bottom)); } .subview .toasts { bottom: calc(16px + env(safe-area-inset-bottom)); } }
+body:has(.chat-pill) > .toasts { bottom: calc(84px + env(safe-area-inset-bottom)); }
 body:has(.dialog[open]) .toasts, .dialog .toasts { bottom: calc(16px + env(safe-area-inset-bottom)); }
 .dialog .toasts { position: fixed; }
 .toast {

@@ -27,7 +27,7 @@ async function launch(dataDir, restore = '') {
     url: 'http://127.0.0.1:' + port,
     async call(path, body, method = body === undefined ? 'GET' : 'POST') {
       const response = await fetch('http://127.0.0.1:' + port + path, { method,
-        headers: { 'Content-Type': typeof body === 'string' ? 'text/plain' : 'application/json' },
+        headers: { 'Content-Type': typeof body === 'string' ? 'text/plain' : 'application/json', 'X-Finanzas-Request': '1' },
         body: typeof body === 'string' || body === undefined ? body : JSON.stringify(body),
       });
       assert.ok(response.ok, method + ' ' + path + ' ' + response.status + ': ' + (response.ok ? '' : await response.text()));
@@ -36,6 +36,54 @@ async function launch(dataDir, restore = '') {
     async close() { child.kill(); await closed; },
   };
 }
+
+test('Registrar y Asistente cargan cada compra a su tarjeta y respetan las cuotas y la confirmación', { timeout: 20000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'finanzas-compras-'));
+  let app;
+  try {
+    app = await launch(root);
+    const createCard = (name) => app.call('/api/credit-cards', { name, limit: 200000, cutDay: 15, payDay: 25 });
+    const visa = await createCard('Visa prueba');
+    const master = await createCard('Master prueba');
+    const state = () => app.call('/api/state');
+    const ask = (question) => app.call('/api/ask', { question });
+    const before = await state();
+    const cashBalance = (s) => s.accounts.find((a) => a.id === s.settings.defaultAccountId).balance;
+    const { draft } = await ask('Registra un gasto de 90 mil en zapatos con la tarjeta de crédito Visa prueba a 3 cuotas');
+    assert.deepEqual(draft.items.map((r) => [r.description.toLowerCase(), r.amount, r.currency, r.accountId, r.installments]), [
+      ['zapatos', 90000, 'COP', visa.id, 3],
+    ]);
+    assert.equal((await state()).transactions.length, 0);
+    const confirmPath = '/api/ask/proposals/' + draft.id + '/confirm';
+    await app.call(confirmPath, {});
+    await assert.rejects(app.call(confirmPath, {}), /404/);
+
+    const cancelled = await ask('¿Puedes anotar un gasto de 5 mil en café con Visa prueba?');
+    await app.call('/api/ask/proposals/' + cancelled.draft.id + '/discard', {});
+    assert.equal((await ask('Registra un gasto de 10 mil en pan con mi tarjeta de crédito')).draft, undefined);
+    assert.equal((await ask('¿Cuánto gasté con Visa prueba?')).draft, undefined);
+    const { items } = await app.call('/api/parse', { text: 'Compré mercado por 30 mil con mi tarjeta Master prueba en 2 cuotas' });
+    assert.deepEqual(items.map((r) => [r.accountId, r.amount, r.installments]), [[master.id, 30000, 2]]);
+    await app.call('/api/transactions', { items });
+    await app.call('/api/transactions', { accountId: master.id, description: 'Pasaje', amount: 8000 });
+    const after = await state();
+    assert.deepEqual(after.transactions.map((r) => [r.accountId, r.amount, r.installments]), [
+      [visa.id, 90000, 3], [master.id, 30000, 2], [master.id, 8000, 1],
+    ]);
+    assert.equal(after.transactions[0].source, 'chat');
+    assert.equal(cashBalance(after), cashBalance(before));
+    const cards = await app.call('/api/accounts');
+    for (const [id, debt, charges] of [[visa.id, 90000, [30000, 30000, 30000]], [master.id, 38000, [8000, 15000, 15000]]]) {
+      const status = cards.find((a) => a.id === id).creditStatus;
+      assert.deepEqual([status.debt, status.available], [debt, 200000 - debt]);
+      const periods = [...status.history, status.statement, ...status.upcoming].filter(Boolean);
+      assert.deepEqual(periods.flatMap((p) => p.purchases.map((r) => r.amount)).sort((a, b) => a - b), charges);
+    }
+  } finally {
+    if (app) await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test('la hora del registro proviene del servidor y se conserva al editar y deshacer', { timeout: 20000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'finanzas-hora-'));

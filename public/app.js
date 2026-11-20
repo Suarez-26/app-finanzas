@@ -1562,7 +1562,8 @@ function chatProposal(message) {
   const titles = { expense: 'Gastos por registrar', budget: 'Límites mensuales', recurring: 'Pago recurrente' };
   const details = draft.action === 'budget'
     ? draft.budgets.map(row => `<li><strong>${esc(row.category)}</strong><br>${row.previous === null ? 'Sin límite' : exactMoney(row.previous, draft.baseCurrency)} → ${exactMoney(row.amount, draft.baseCurrency)} (${esc(draft.baseCurrency)})</li>`)
-    : draft.items.map(row => `<li><strong>${esc(row.description)} · ${exactMoney(row.amount, row.currency)} (${esc(row.currency)})</strong><br>${esc(row.category)} · ${draft.action === 'recurring' ? esc(FREQ[row.frequency]) + ' · Desde ' : ''}${esc(row.date)}${row.recordToday ? '<br>También se registrará el primer gasto hoy.' : ''}</li>`);
+    : draft.items.map(row => `<li><strong>${esc(row.description)} · ${exactMoney(row.amount, row.currency)} (${esc(row.currency)})</strong><br>${esc(row.category)} · ${draft.action === 'recurring' ? esc(FREQ[row.frequency]) + ' · Desde ' : ''}${esc(row.date)}
+      ${row.account ? `<br>${esc(row.account)}${row.installments ? ` · ${T.plural(row.installments, 'cuota', 'cuotas')}` : ''}` : ''}${row.recordToday ? '<br>También se registrará el primer gasto hoy.' : ''}</li>`);
   const status = { saved: 'Listo, lo guardamos.', discarded: 'Descartaste la propuesta. No se guardó nada.', expired: 'La propuesta venció. Pide una nueva si aún la necesitas.' }[message.draftStatus];
   return `<div class="chat-proposal">
     <strong>${titles[draft.action]}</strong>
@@ -3216,6 +3217,8 @@ document.addEventListener('input', (e) => {
 document.addEventListener('focusout', (e) => {
   const t = e.target;
   if (!t.matches?.('[data-grouped-amount]')) return;
+  // Al elegir la cuenta primero, el botón de guardar ya indica que falta el monto.
+  if (t.form?.dataset.form === 'tx' && !t.value && !t.dataset.touched) return;
   t.dataset.touched = 'true';
   syncGroupedAmount(t);
 });

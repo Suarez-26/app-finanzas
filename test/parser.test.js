@@ -73,6 +73,12 @@ assert.deepEqual(paid.map((i) => [i.type, i.creditAction, i.fromAccountId, i.toA
 n += 7;
 const deferred = p('compré una nevera por 600 mil con la tarjeta de crédito Visa a 6 cuotas', { accounts: cards });
 assert.deepEqual(deferred.map((it) => [it.amount, it.installments, it.accountId]), [[600000, 6, 'visa']]);
-n++;
+const foreignCard = [{ id: 'viajes', name: 'Visa viajes', type: 'credito', currency: 'USD' }];
+for (const phrase of ['compré con mi tarjeta Visa viajes audífonos por 40 a 2 cuotas', '40 en audífonos en mi Visa viajes a 2 cuotas']) {
+  const [item] = p(phrase, { accounts: foreignCard });
+  assert.deepEqual([item.description, item.amount, item.accountId, item.creditAction, item.currency, item.installments],
+    ['Audífonos', 40, 'viajes', 'purchase', 'USD', 2]);
+}
+n += 3;
 
 console.log(process.exitCode ? 'Hay pruebas fallidas' : `OK: ${n} casos del parser`);
