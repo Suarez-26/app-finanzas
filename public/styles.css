@@ -526,6 +526,7 @@ body:has(.dialog[open]) .toasts, .dialog .toasts { bottom: calc(16px + env(safe-
 
 /* ---------- Inicio ---------- */
 .home-grid { gap: 20px; }
+.home-column { display: grid; grid-template-columns: minmax(0, 1fr); gap: inherit; }
 .hero {
   display: grid; gap: 8px; padding: clamp(20px, 5vw, 30px); border-radius: var(--r-card); color: var(--on-ink);
   background:

@@ -922,25 +922,31 @@ function greeting() {
   return name ? `${hello}, ${name}` : hello;
 }
 
-function analysisCards(w, exp, monthName, summary = false) {
-  const cards = [];
-  const budgets = plansForToday().filter((plan) => plan.kind === 'limit' && !plan.complete && plan.range.start <= today());
+function upcomingChargesCard() {
+  if (!S.settings.widgets.includes('recurrentes')) return '';
   const upcoming = S.recurring.filter((r) => r.active).sort((a, b) => a.nextDate.localeCompare(b.nextDate)).slice(0, 4);
-  if (w.has('presupuestos')) cards.push(widgetBox(summary ? 'Presupuestos' : 'Límites de gasto',
-    budgets.length ? budgets.map((plan) => meter(plan.category, plan.used, plan.amount)).join('') : `<p class="empty">${T.empty.budgets}</p>`,
-    `<button class="btn ghost small" data-action="go" data-view="plan" data-tab="active">${budgets.length ? 'Ver planes' : 'Crear límite'}</button>`));
-  if (w.has('categorias')) cards.push(widgetBox(summary ? 'Gastos por categoría' : `Gastos de ${monthName} por categoría`, categoryBars(exp, summary)));
-  if (w.has('tendencia')) cards.push(widgetBox(summary ? 'Ingresos y gastos, últimos 6 meses' : 'Últimos seis meses', trendChart()));
-  if (w.has('recurrentes') && upcoming.length) cards.push(widgetBox('Próximos cobros',
+  if (!upcoming.length) return '';
+  return widgetBox('Próximos cobros',
     upcoming.map((r) => `<div class="balance"><span class="row nowrap">${catIcon(r.category, 'sm', r.type)}<span><strong>${esc(r.description)}</strong> <span class="muted small">· ${dayLabel(r.nextDate)}</span></span></span><span class="num ${r.type === 'income' ? 'pos' : ''}">${r.type === 'income' ? '+' : '−'} ${safeMoney(r.amount, r.currency)}</span></div>`).join(''),
-    '<button class="btn ghost small" data-action="go" data-view="plan" data-tab="recurrentes">Ver todos</button>'));
-  return cards;
+    '<button class="btn ghost small" data-action="go" data-view="plan" data-tab="recurrentes">Ver todos</button>');
 }
 
 function viewResumen() {
   const month = today().slice(0, 7);
-  const expenses = S.transactions.filter(t => t.type === 'expense' && t.date.startsWith(month));
-  const cards = analysisCards(new Set(S.settings.widgets), expenses, monthLabel(month), true);
+  const w = new Set(S.settings.widgets);
+  const cards = [];
+  if (w.has('presupuestos')) {
+    const budgets = plansForToday().filter((plan) => plan.kind === 'limit' && !plan.complete && plan.range.start <= today());
+    cards.push(widgetBox('Presupuestos',
+      budgets.length ? budgets.map((plan) => meter(plan.category, plan.used, plan.amount)).join('') : `<p class="empty">${T.empty.budgets}</p>`,
+      `<button class="btn ghost small" data-action="go" data-view="plan" data-tab="active">${budgets.length ? 'Ver planes' : 'Crear límite'}</button>`));
+  }
+  if (w.has('categorias')) {
+    const expenses = S.transactions.filter(t => t.type === 'expense' && t.date.startsWith(month));
+    cards.push(widgetBox('Gastos por categoría', categoryBars(expenses, true)));
+  }
+  if (w.has('tendencia')) cards.push(widgetBox('Ingresos y gastos, últimos 6 meses', trendChart()));
+  cards.push(upcomingChargesCard());
   if (S.lists.length) cards.push(widgetBox('Listas compartidas', S.lists.slice(0, 3).map(listRow).join(''),
     '<button class="btn ghost small" data-action="go" data-view="listas">Ver todas</button>'));
   const hidden = ui.hideSummaryAmounts;
@@ -970,22 +976,20 @@ function viewInicio() {
       </div>
     </section>` : '';
   const first = !recent.length;
-  const cards = [];
-  if (w.has('recientes')) cards.push(`<section class="widget half home-recent">
+  const recentCard = w.has('recientes') ? `<section class="widget home-recent">
       <div class="widget-head"><h2>Recientes</h2>${first ? '' : '<button class="btn ghost small" data-action="go" data-view="movimientos">Ver todos</button>'}</div>
       ${first ? `<div class="card">${emptyState(T.empty.tx, { icon: 'receipt', actionName: 'capture' })}
         ${creditAccounts().length ? '' : '<div class="empty-extra"><button class="btn ghost small" data-action="demo">Cargar datos de ejemplo</button></div>'}</div>`
         : groupedTxHtml(recent)}
-    </section>`);
-  cards.push(...analysisCards(w, exp, monthName));
-  if (w.has('cuentas')) cards.push(accountsCard());
+    </section>` : '';
+  const balances = debtCard() + (w.has('cuentas') ? accountsCard() : '');
 
   return `${head(greeting(), { sub: dateLabel, cls: 'home-head', extra: `<button type="button" class="btn icon circle-btn" data-action="go" data-view="asistente" aria-label="Preguntar al Asistente">${ico('bot')}</button>` })}
   <div class="grid home-grid">
     ${hero}
     ${creditAlerts()}
-    ${debtCard()}
-    ${cards.join('')}
+    ${balances ? `<div class="home-column ${recentCard ? 'half' : ''}">${balances}</div>` : ''}
+    ${recentCard ? `<div class="home-column ${balances ? 'half' : ''}">${recentCard}</div>` : ''}
   </div>`;
 }
 
@@ -993,7 +997,7 @@ function viewInicio() {
 const MORE_ITEMS = [
   ['Herramientas', 'asistente', '', 'bot', 'Asistente', 'Pregunta por tus gastos, metas y ahorro', 'chat ia preguntar'],
   ['Herramientas', 'listas', '', 'users', 'Listas compartidas', 'Divide gastos de un viaje o del apartamento', 'dividir amigos'],
-  ['Ajustes', 'ajustes', 'ajustes-perfil', 'user', 'Perfil y apariencia', 'Tu nombre, el tema y las secciones de Inicio', 'tema oscuro claro saludo widgets'],
+  ['Ajustes', 'ajustes', 'ajustes-perfil', 'user', 'Perfil y apariencia', 'Tu nombre, el tema y las secciones de Inicio y Resumen', 'tema oscuro claro saludo widgets'],
   ['Ajustes', 'ajustes', 'ajustes-cuentas', 'wallet', 'Cuentas y tarjetas', 'Saldos, tarjetas de crédito y cuenta predeterminada', 'banco nequi credito cupo'],
   ['Ajustes', 'ajustes', 'ajustes-categorias', 'tag', 'Categorías', 'Crea o elimina tus categorías', 'iconos colores'],
   ['Ajustes', 'ajustes', 'ajustes-moneda', 'coins', 'Moneda y conversor', 'Moneda principal y tasas de cambio', 'dolar euro cop'],
