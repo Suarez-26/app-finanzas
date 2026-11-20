@@ -30,6 +30,7 @@ const ui = {
   txDetailId: null,
   trDetailId: null,
   hideDetailAmount: false,
+  hideSummaryAmounts: false,
   preview: null,
   engine: null,
   filters: emptyFilters(),
@@ -110,7 +111,7 @@ const FREQ = { daily: 'Diario', weekly: 'Semanal', monthly: 'Mensual', yearly: '
 const NAV = [
   ['inicio', 'home', 'Inicio'],
   ['movimientos', 'list', 'Movimientos'],
-  ['registrar', 'plus', 'Registrar', 'capture'],
+  ['resumen', 'analytics', 'Resumen'],
   ['plan', 'plan', 'Plan'],
   ['mas', 'more', 'Más'],
 ];
@@ -227,6 +228,7 @@ function hydrateFlows(root) {
 const brandHtml = () => `<div class="brand"><img src="/bolsillo-logo-192.png" alt=""><span>Bols<span class="brand-i">ı</span>llo</span></div>`;
 
 function showLogin() {
+  releaseCharts();
   S = null;
   ui.list = null;
   $('#nav').innerHTML = '';
@@ -526,22 +528,63 @@ async function drawTrend() {
   });
 }
 
-function categoryBars(expenses) {
-  const by = {};
+function categoryBars(expenses, withRing = false) {
+  const by = Object.create(null);
   expenses.forEach((t) => { by[t.category] = (by[t.category] || 0) + t.amountBase; });
   let rows = Object.entries(by).sort((a, b) => b[1] - a[1]);
   if (!rows.length) return `<p class="empty">${T.empty.categories}</p>`;
   const total = sum(rows, (r) => r[1]);
-  if (rows.length > 8) {
-    const rest = rows.slice(7);
-    rows = [...rows.slice(0, 7), ['Otras categorías', sum(rest, (r) => r[1])]];
+  const visible = withRing ? 6 : 7;
+  const grouped = rows.length > visible + 1;
+  if (grouped) {
+    const rest = rows.slice(visible);
+    rows = [...rows.slice(0, visible), ['Otras categorías', sum(rest, (r) => r[1])]];
   }
   const max = Math.max(...rows.map((r) => r[1]));
-  return `<div class="hbars">${rows.map(([c, v]) => `<button class="hbar" data-action="filter-cat" data-cat="${esc(c)}" aria-label="${esc(c)}: ${money(v)}, ${Math.round((v / total) * 100)} %. Ver movimientos">
+  const colors = withRing ? rows.map(([name]) => categoryLook(name)[0]) : [];
+  const bars = rows.map(([c, v], index) => {
+    const aggregate = grouped && index === rows.length - 1;
+    const tag = aggregate ? 'div' : 'button';
+    const action = aggregate ? '' : `data-action="filter-cat" data-cat="${esc(c)}"`;
+    return `<${tag} class="hbar" ${action}>
       <span class="name">${catIcon(c, 'sm')}<span>${esc(c)}</span></span>
-      <span class="track"><span class="fill" style="--pct:${(v / max) * 100}%"></span></span>
-      <span class="val num">${money(v)} <small>${Math.round((v / total) * 100)} %</small></span>
-    </button>`).join('')}</div>`;
+      <span class="track"><span class="fill" style="--pct:${max ? v / max * 100 : 0}%;${withRing ? `background:${colors[index]}` : ''}"></span></span>
+      <span class="val num">${money(v)} <small>${total ? Math.round(v / total * 100) : 0} %</small></span>
+    </${tag}>`;
+  }).join('');
+  const list = `<div class="hbars">${bars}</div>`;
+  if (!withRing || !total) return list;
+  return `<div class="donut-layout"><div class="donut-ring">
+    <canvas id="category-donut" aria-hidden="true" data-rows="${esc(JSON.stringify(rows))}"></canvas>
+    <div class="donut-center"><small>Total</small><strong class="num">${money(total)}</strong></div></div>${list}</div>`;
+}
+
+async function drawCategoryDonut() {
+  const canvas = $('#category-donut');
+  if (!canvas) return;
+  let Chart;
+  try { Chart = await loadChart(); } catch { canvas.parentElement.hidden = true; return; }
+  if (!canvas.isConnected) return;
+  const rows = JSON.parse(canvas.dataset.rows);
+  const total = sum(rows, ([, value]) => value);
+  const surface = getComputedStyle(canvas).getPropertyValue('--surface').trim();
+  new Chart(canvas, {
+    type: 'doughnut',
+    data: { labels: rows.map(([name]) => name), datasets: [{
+      data: rows.map(([, value]) => value), backgroundColor: rows.map(([name]) => categoryLook(name)[0]),
+      borderColor: surface, borderWidth: 3, hoverOffset: 6,
+    }] },
+    options: {
+      responsive: true, maintainAspectRatio: false, cutout: '70%',
+      animation: reducedMotion.matches ? false : { duration: 500 },
+      onClick: (_, elements) => {
+        if (elements.length) canvas.closest('.donut-layout').querySelectorAll('.hbar')[elements[0].index].click();
+      },
+      plugins: { legend: { display: false }, tooltip: { enabled: !ui.hideSummaryAmounts,
+        callbacks: { label: ctx => `${ctx.label}: ${money(ctx.parsed)} (${Math.round(ctx.parsed / total * 100)} %)` },
+      } },
+    },
+  });
 }
 
 // ---------- Vistas ----------
@@ -879,6 +922,33 @@ function greeting() {
   return name ? `${hello}, ${name}` : hello;
 }
 
+function analysisCards(w, exp, monthName, summary = false) {
+  const cards = [];
+  const budgets = plansForToday().filter((plan) => plan.kind === 'limit' && !plan.complete && plan.range.start <= today());
+  const upcoming = S.recurring.filter((r) => r.active).sort((a, b) => a.nextDate.localeCompare(b.nextDate)).slice(0, 4);
+  if (w.has('presupuestos')) cards.push(widgetBox(summary ? 'Presupuestos' : 'Límites de gasto',
+    budgets.length ? budgets.map((plan) => meter(plan.category, plan.used, plan.amount)).join('') : `<p class="empty">${T.empty.budgets}</p>`,
+    `<button class="btn ghost small" data-action="go" data-view="plan" data-tab="active">${budgets.length ? 'Ver planes' : 'Crear límite'}</button>`));
+  if (w.has('categorias')) cards.push(widgetBox(summary ? 'Gastos por categoría' : `Gastos de ${monthName} por categoría`, categoryBars(exp, summary)));
+  if (w.has('tendencia')) cards.push(widgetBox(summary ? 'Ingresos y gastos, últimos 6 meses' : 'Últimos seis meses', trendChart()));
+  if (w.has('recurrentes') && upcoming.length) cards.push(widgetBox('Próximos cobros',
+    upcoming.map((r) => `<div class="balance"><span class="row nowrap">${catIcon(r.category, 'sm', r.type)}<span><strong>${esc(r.description)}</strong> <span class="muted small">· ${dayLabel(r.nextDate)}</span></span></span><span class="num ${r.type === 'income' ? 'pos' : ''}">${r.type === 'income' ? '+' : '−'} ${safeMoney(r.amount, r.currency)}</span></div>`).join(''),
+    '<button class="btn ghost small" data-action="go" data-view="plan" data-tab="recurrentes">Ver todos</button>'));
+  return cards;
+}
+
+function viewResumen() {
+  const month = today().slice(0, 7);
+  const expenses = S.transactions.filter(t => t.type === 'expense' && t.date.startsWith(month));
+  const cards = analysisCards(new Set(S.settings.widgets), expenses, monthLabel(month), true);
+  if (S.lists.length) cards.push(widgetBox('Listas compartidas', S.lists.slice(0, 3).map(listRow).join(''),
+    '<button class="btn ghost small" data-action="go" data-view="listas">Ver todas</button>'));
+  const hidden = ui.hideSummaryAmounts;
+  const eye = `<button class="btn icon circle-btn" data-action="summary-privacy" aria-label="${hidden ? 'Mostrar' : 'Ocultar'} montos" aria-pressed="${hidden}">${ico(hidden ? 'eyeOff' : 'eye')}</button>`;
+  return `${head('Resumen', { sub: monthLabel(month), extra: eye })}
+    <div class="grid summary-grid ${hidden ? 'amounts-hidden' : ''}">${cards.join('') || '<section class="card empty">Puedes activar las secciones de Resumen en Ajustes.</section>'}</div>`;
+}
+
 function viewInicio() {
   const w = new Set(S.settings.widgets);
   const currentMonth = today().slice(0, 7);
@@ -890,8 +960,6 @@ function viewInicio() {
   const accountsTotal = sum(cashAccounts(), (a) => a.balanceBase ?? a.balance ?? 0);
   const recent = [...S.transactions, ...(S.transfers || []).map((tr) => ({ ...tr, _kind: 'transfer' }))]
     .sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || '').localeCompare(a.createdAt || '')).slice(0, 6);
-  const budgets = plansForToday().filter((plan) => plan.kind === 'limit' && !plan.complete && plan.range.start <= today());
-  const upcoming = S.recurring.filter((r) => r.active).sort((a, b) => a.nextDate.localeCompare(b.nextDate)).slice(0, 4);
   const dateLabel = new Date().toLocaleDateString('es', { weekday: 'long', day: 'numeric', month: 'long' });
   const hero = w.has('resumen') ? `<section class="hero home-hero" aria-labelledby="home-balance-title">
       <p class="label" id="home-balance-title">Disponible en tus cuentas</p>
@@ -909,14 +977,7 @@ function viewInicio() {
         ${creditAccounts().length ? '' : '<div class="empty-extra"><button class="btn ghost small" data-action="demo">Cargar datos de ejemplo</button></div>'}</div>`
         : groupedTxHtml(recent)}
     </section>`);
-  if (w.has('presupuestos')) cards.push(widgetBox('Límites de gasto',
-    budgets.length ? budgets.map((plan) => meter(plan.category, plan.used, plan.amount)).join('') : `<p class="empty">${T.empty.budgets}</p>`,
-    `<button class="btn ghost small" data-action="go" data-view="plan" data-tab="active">${budgets.length ? 'Ver planes' : 'Crear límite'}</button>`));
-  if (w.has('categorias')) cards.push(widgetBox(`Gastos de ${monthName} por categoría`, categoryBars(exp)));
-  if (w.has('tendencia')) cards.push(widgetBox('Últimos seis meses', trendChart()));
-  if (w.has('recurrentes') && upcoming.length) cards.push(widgetBox('Próximos cobros',
-    upcoming.map((r) => `<div class="balance"><span class="row nowrap">${catIcon(r.category, 'sm', r.type)}<span><strong>${esc(r.description)}</strong> <span class="muted small">· ${dayLabel(r.nextDate)}</span></span></span><span class="num ${r.type === 'income' ? 'pos' : ''}">${r.type === 'income' ? '+' : '−'} ${safeMoney(r.amount, r.currency)}</span></div>`).join(''),
-    '<button class="btn ghost small" data-action="go" data-view="plan" data-tab="recurrentes">Ver todos</button>'));
+  cards.push(...analysisCards(w, exp, monthName));
   if (w.has('cuentas')) cards.push(accountsCard());
 
   return `${head(greeting(), { sub: dateLabel, cls: 'home-head', extra: `<button type="button" class="btn icon circle-btn" data-action="go" data-view="asistente" aria-label="Preguntar al Asistente">${ico('bot')}</button>` })}
@@ -1625,7 +1686,7 @@ function viewAjustes() {
       <p class="small muted">Sin nombre, Inicio solo dice «Buenos días».</p>
       <h3>Tema</h3>
       <div class="seg wide" role="group" aria-label="Tema">${[['auto', 'Automático'], ['light', 'Claro'], ['dark', 'Oscuro']].map(([v, l]) => `<button data-action="theme" data-theme="${v}" aria-pressed="${s.theme === v}">${l}</button>`).join('')}</div>
-      <h3>Secciones de Inicio</h3>
+      <h3>Secciones de Inicio y Resumen</h3>
       <div class="switch-list">${W.map(([k, l]) => `<label class="switch"><span>${l}</span><input type="checkbox" role="switch" data-widget="${k}" ${s.widgets.includes(k) ? 'checked' : ''}></label>`).join('')}</div>`)}
     ${section('ajustes-cuentas', 'wallet', 'Cuentas y tarjetas', `
       <div class="row section-buttons">
@@ -1688,14 +1749,13 @@ function viewAjustes() {
   </div>`;
 }
 
-const VIEWS = { inicio: viewInicio, movimientos: viewMovimientos, plan: viewPlan, mas: viewMas, listas: viewListas, asistente: viewAsistente, ajustes: viewAjustes };
+const VIEWS = { inicio: viewInicio, movimientos: viewMovimientos, resumen: viewResumen, plan: viewPlan, mas: viewMas, listas: viewListas, asistente: viewAsistente, ajustes: viewAjustes };
 
 const navTarget = () => (MORE_VIEWS.has(ui.view) ? 'mas' : ui.view);
 
 function navHtml() {
   const current = navTarget();
-  const item = ([v, icon, label, action]) => {
-    if (action) return `<button class="nav-add" data-action="${action}" aria-label="Registrar movimiento"><span class="ico">${ico(icon)}</span><span class="nav-lbl">${label}</span></button>`;
+  const item = ([v, icon, label]) => {
     const active = current === v;
     return `<button data-action="go" data-view="${v}" ${active ? 'aria-current="page"' : ''}><span class="ico">${ico(icon)}</span><span class="nav-lbl">${label}</span></button>`;
   };
@@ -1720,11 +1780,17 @@ function syncNavPill() {
 }
 
 let renderedView;
+function releaseCharts() {
+  for (const canvas of document.querySelectorAll('#trend-chart, #category-donut')) {
+    window.Chart?.getChart(canvas)?.destroy();
+  }
+}
 
 /** Después de pintar: cifras animadas, gráfico, búsqueda de «Más» y llegada escalonada al cambiar de pantalla. */
 function afterRender(main, changed) {
   hydrateFlows(main);
   drawTrend();
+  drawCategoryDonut();
   if ($('#more-list')) {
     moreNodes = null;
     autoAnimate($('#more-list'), { duration: reducedMotion.matches ? 0 : 200 });
@@ -1737,6 +1803,7 @@ function afterRender(main, changed) {
 }
 
 function render() {
+  releaseCharts();
   document.body.classList.toggle('shared', !!sharedCode);
   document.body.classList.remove('logged-out');
   if (sharedCode) {
@@ -1750,6 +1817,8 @@ function render() {
   if (ui.trDetailId && !detailTr) ui.trDetailId = null;
   const isSubview = !!(detailTx || detailTr || ui.view === 'asistente');
   document.body.classList.toggle('subview', isSubview);
+  const register = $('#register-fab');
+  register.hidden = isSubview;
   $('#nav').innerHTML = navHtml();
   syncNavPill();
   const main = $('#main');
@@ -2477,6 +2546,7 @@ async function chatDecision(el) {
 
 async function openList(code) {
   ui.list = await api('/api/lists/' + code);
+  if (!sharedCode) ui.view = 'listas';
   render();
 }
 const listApi = async (path, o) => { ui.list = { ...(await api(`/api/lists/${ui.list.code}${path}`, o)), baseCurrency: ui.list.baseCurrency, cloud: ui.list.cloud }; if (!sharedCode) S = await api('/api/state'); render(); };
@@ -2541,6 +2611,7 @@ const actions = {
   },
   'go-more'() { actions.go({ dataset: { view: 'mas' } }); },
   analyze: () => analyze('manual'),
+  'summary-privacy'() { ui.hideSummaryAmounts = !ui.hideSummaryAmounts; render(); $('[data-action="summary-privacy"]').focus({ preventScroll: true }); },
   capture: openRegister,
   'capture-smart': openCapture,
   'capture-hint'(el) {
@@ -3289,7 +3360,7 @@ document.addEventListener('change', (e) => {
     updateSelectButton(sel);
   } else if (t.dataset.widget) {
     const widgets = [...document.querySelectorAll('[data-widget]:checked')].map((c) => c.dataset.widget);
-    run(async () => { S.settings = await api('/api/settings', { method: 'PUT', body: { widgets } }); notify('Inicio actualizado', { type: 'info' }); });
+    run(async () => { S.settings = await api('/api/settings', { method: 'PUT', body: { widgets } }); notify('Secciones actualizadas', { type: 'info' }); });
   } else if (t.dataset.setting === 'baseCurrency') {
     run(async () => { await api('/api/settings', { method: 'PUT', body: { baseCurrency: t.value } }); await reload(); toast(T.currencyChanged); });
   } else if (t.dataset.setting === 'defaultAccountId') {
