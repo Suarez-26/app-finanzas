@@ -1,6 +1,6 @@
 // Service worker mínimo: permite instalar la app y abrir la interfaz sin conexión.
 // Los datos (/api) siempre van a la red.
-const CACHE = 'finanzas-v8';
+const CACHE = 'finanzas-v9';
 // Las librerías del rediseño viven en /vendor (ver scripts/vendor.mjs) para que la app abra sin conexión y sin CDN.
 const VENDOR = ['/vendor/open-props.css', '/vendor/motion.js', '/vendor/chart.js', '/vendor/auto-animate.js', '/vendor/icons.js',
   '/vendor/esm-env.js', '/vendor/number-flow/index.mjs', '/vendor/number-flow/lite.mjs', '/vendor/number-flow/csp.mjs',

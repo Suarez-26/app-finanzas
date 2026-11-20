@@ -528,61 +528,80 @@ async function drawTrend() {
   });
 }
 
-function categoryBars(expenses, withRing = false) {
+function donutAmount(amount) {
+  const exact = money(amount);
+  if (exact.length <= 12) return exact;
+  return new Intl.NumberFormat('es-CO', { style: 'currency', currency: base(), notation: 'compact', maximumFractionDigits: 1 }).format(amount);
+}
+
+function categoryBars(expenses) {
   const by = Object.create(null);
   expenses.forEach((t) => { by[t.category] = (by[t.category] || 0) + t.amountBase; });
   let rows = Object.entries(by).sort((a, b) => b[1] - a[1]);
   if (!rows.length) return `<p class="empty">${T.empty.categories}</p>`;
   const total = sum(rows, (r) => r[1]);
-  const visible = withRing ? 6 : 7;
+  const visible = 6;
   const grouped = rows.length > visible + 1;
   if (grouped) {
     const rest = rows.slice(visible);
     rows = [...rows.slice(0, visible), ['Otras categorías', sum(rest, (r) => r[1])]];
   }
   const max = Math.max(...rows.map((r) => r[1]));
-  const colors = withRing ? rows.map(([name]) => categoryLook(name)[0]) : [];
   const bars = rows.map(([c, v], index) => {
     const aggregate = grouped && index === rows.length - 1;
     const tag = aggregate ? 'div' : 'button';
     const action = aggregate ? '' : `data-action="filter-cat" data-cat="${esc(c)}"`;
     return `<${tag} class="hbar" ${action}>
       <span class="name">${catIcon(c, 'sm')}<span>${esc(c)}</span></span>
-      <span class="track"><span class="fill" style="--pct:${max ? v / max * 100 : 0}%;${withRing ? `background:${colors[index]}` : ''}"></span></span>
+      <span class="track"><span class="fill" style="--pct:${max ? v / max * 100 : 0}%;background:${categoryLook(c)[0]}"></span></span>
       <span class="val num">${money(v)} <small>${total ? Math.round(v / total * 100) : 0} %</small></span>
     </${tag}>`;
   }).join('');
   const list = `<div class="hbars">${bars}</div>`;
-  if (!withRing || !total) return list;
+  if (!total) return list;
   return `<div class="donut-layout"><div class="donut-ring">
     <canvas id="category-donut" aria-hidden="true" data-rows="${esc(JSON.stringify(rows))}"></canvas>
-    <div class="donut-center"><small>Total</small><strong class="num">${money(total)}</strong></div></div>${list}</div>`;
+    <div class="donut-center" aria-hidden="true"><small>Total</small><strong class="num">${donutAmount(total)}</strong></div>
+    <span class="sr-only">Gasto total del mes: ${money(total)}</span></div>${list}</div>`;
 }
 
 async function drawCategoryDonut() {
   const canvas = $('#category-donut');
   if (!canvas) return;
   let Chart;
-  try { Chart = await loadChart(); } catch { canvas.parentElement.hidden = true; return; }
+  try { Chart = await loadChart(); } catch { if (canvas.isConnected) canvas.parentElement.hidden = true; return; }
   if (!canvas.isConnected) return;
   const rows = JSON.parse(canvas.dataset.rows);
   const total = sum(rows, ([, value]) => value);
+  const colors = rows.map(([name]) => categoryLook(name)[0]);
+  const label = canvas.parentElement.querySelector('.donut-center small');
+  const amount = canvas.parentElement.querySelector('.donut-center strong');
+  let activeIndex;
+  function showCategory(index) {
+    if (index === activeIndex) return;
+    activeIndex = index;
+    const [name, value] = rows[index] ?? ['Total', total];
+    label.textContent = name;
+    amount.textContent = donutAmount(value);
+  }
+  canvas.addEventListener('mouseleave', () => showCategory());
+  canvas.addEventListener('touchend', () => showCategory());
+  canvas.addEventListener('touchcancel', () => showCategory());
   const surface = getComputedStyle(canvas).getPropertyValue('--surface').trim();
   new Chart(canvas, {
     type: 'doughnut',
     data: { labels: rows.map(([name]) => name), datasets: [{
-      data: rows.map(([, value]) => value), backgroundColor: rows.map(([name]) => categoryLook(name)[0]),
-      borderColor: surface, borderWidth: 3, hoverOffset: 6,
+      data: rows.map(([, value]) => value), backgroundColor: colors, hoverBackgroundColor: colors,
+      borderColor: surface, borderWidth: 2, hoverOffset: 3,
     }] },
     options: {
-      responsive: true, maintainAspectRatio: false, cutout: '70%',
+      responsive: true, maintainAspectRatio: false, cutout: '72%',
       animation: reducedMotion.matches ? false : { duration: 500 },
+      onHover: (_, elements) => showCategory(elements[0]?.index),
       onClick: (_, elements) => {
         if (elements.length) canvas.closest('.donut-layout').querySelectorAll('.hbar')[elements[0].index].click();
       },
-      plugins: { legend: { display: false }, tooltip: { enabled: !ui.hideSummaryAmounts,
-        callbacks: { label: ctx => `${ctx.label}: ${money(ctx.parsed)} (${Math.round(ctx.parsed / total * 100)} %)` },
-      } },
+      plugins: { legend: { display: false }, tooltip: { enabled: false } },
     },
   });
 }
@@ -943,7 +962,7 @@ function viewResumen() {
   }
   if (w.has('categorias')) {
     const expenses = S.transactions.filter(t => t.type === 'expense' && t.date.startsWith(month));
-    cards.push(widgetBox('Gastos por categoría', categoryBars(expenses, true)));
+    cards.push(widgetBox('Gastos por categoría', categoryBars(expenses)));
   }
   if (w.has('tendencia')) cards.push(widgetBox('Ingresos y gastos, últimos 6 meses', trendChart()));
   cards.push(upcomingChargesCard());

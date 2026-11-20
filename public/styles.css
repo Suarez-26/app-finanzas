@@ -593,10 +593,11 @@ body:has(.dialog[open]) .toasts, .dialog .toasts { bottom: calc(16px + env(safe-
 @media (min-width: 900px) { .summary-grid > .half { grid-column: span 6; } }
 .summary-grid .hbars { gap: 10px; }
 .donut-layout { display: grid; gap: 16px; }
-.donut-ring { position: relative; width: 176px; height: 176px; margin: 0 auto; border-radius: 50%; }
-.donut-center { pointer-events: none; position: absolute; inset: 18%; display: grid; place-content: center; gap: 2px; text-align: center; border-radius: 50%; background: var(--surface); }
-.donut-center small { font-size: 11px; color: var(--muted); font-weight: 600; }
-.donut-center strong { font: 700 14px var(--display); }
+.donut-ring { position: relative; width: min(100%, 184px); aspect-ratio: 1; margin: 0 auto; }
+.donut-ring canvas { position: absolute; inset: 0; }
+.donut-center { pointer-events: none; position: absolute; inset: 23% 19%; display: grid; align-content: center; gap: 2px; text-align: center; }
+.donut-center small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted); font-weight: 600; }
+.donut-center strong { font: 700 15px/1.25 var(--display); font-variant-numeric: tabular-nums; }
 .summary-grid.amounts-hidden :is(.num, .budget-amount, .hbar .val, .chart, .sr-only) { visibility: hidden; }
 .chart { position: relative; height: 230px; }
 .legend { display: flex; gap: 16px; font-size: 13px; color: var(--text-2); margin-bottom: 10px; }
