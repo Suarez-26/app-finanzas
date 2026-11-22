@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -7,13 +8,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-async function launch(dataDir, restore = '') {
+async function launch(dataDir, restore = '', extraEnv = {}) {
   const probe = createServer().listen(0, '127.0.0.1');
   await once(probe, 'listening');
   const { port } = probe.address();
   await new Promise((resolve) => probe.close(resolve));
   const child = spawn(process.execPath, ['server.js'], {
-    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', APP_ORIGIN: '', DATA_BACKEND: 'local', AI_PROVIDER: 'local', DATA_DIR: dataDir, FINANZAS_RESTORE_FILE: restore, TZ: 'America/Bogota' },
+    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', APP_ORIGIN: '', DATA_BACKEND: 'local', AI_PROVIDER: 'local', DATA_DIR: dataDir, FINANZAS_RESTORE_FILE: restore, TZ: 'America/Bogota', ...extraEnv },
   });
   const closed = once(child, 'close');
   const ready = new Promise((resolve, reject) => {
@@ -60,7 +61,11 @@ test('Registrar y Asistente cargan cada compra a su tarjeta y respetan las cuota
 
     const cancelled = await ask('¿Puedes anotar un gasto de 5 mil en café con Visa prueba?');
     await app.call('/api/ask/proposals/' + cancelled.draft.id + '/discard', {});
-    assert.equal((await ask('Registra un gasto de 10 mil en pan con mi tarjeta de crédito')).draft, undefined);
+    const { draft: pending } = await ask('Ayer compré pan por 10 mil con mi tarjeta a 2 cuotas');
+    assert.equal(pending.items[0].chooseCard, true);
+    const choosePath = '/api/ask/proposals/' + pending.id + '/confirm';
+    await assert.rejects(app.call(choosePath, {}), /400/);
+    await assert.rejects(app.call(choosePath, { cardChoices: { 0: 'efectivo' } }), /400/);
     assert.equal((await ask('¿Cuánto gasté con Visa prueba?')).draft, undefined);
     const { items } = await app.call('/api/parse', { text: 'Compré mercado por 30 mil con mi tarjeta Master prueba en 2 cuotas' });
     assert.deepEqual(items.map((r) => [r.accountId, r.amount, r.installments]), [[master.id, 30000, 2]]);
@@ -79,6 +84,43 @@ test('Registrar y Asistente cargan cada compra a su tarjeta y respetan las cuota
       const periods = [...status.history, status.statement, ...status.upcoming].filter(Boolean);
       assert.deepEqual(periods.flatMap((p) => p.purchases.map((r) => r.amount)).sort((a, b) => a - b), charges);
     }
+    await app.call('/api/ask/proposals/' + pending.id + '/select', { index: 0, choice: master.id });
+    assert.match((await ask('¿Cuánto cupo me queda en esa?')).answer, /Master prueba.*162\.000/);
+    const { draft: saved } = await app.call(choosePath, { cardChoices: { 0: master.id } });
+    assert.equal(saved.items[0].account, master.name);
+    const history = await app.call('/api/assistant');
+    assert.equal(history.messages.find((m) => m.draft?.id === pending.id).draft.items[0].accountId, master.id);
+    const last = (await state()).transactions.at(-1);
+    assert.deepEqual([last.accountId, last.amount, last.description, last.date, last.installments],
+      [master.id, 10000, 'Pan', pending.items[0].date, 2]);
+    await assert.rejects(app.call(choosePath, { cardChoices: { 0: visa.id } }), /404/);
+    assert.match((await ask('¿Cuánto cupo me queda en esa?')).answer, /Master prueba.*152\.000/);
+    assert.match((await ask('¿Y en la otra?')).answer, /Visa prueba.*110\.000/);
+    assert.equal((await ask('¿Y el mes pasado?')).focus.cardId, visa.id);
+    const duplicate = await app.call('/api/transactions', { description: 'Pan', amount: 2000, date: last.date });
+    const correction = (await ask('Corrige el de ayer')).draft;
+    assert.equal(correction.ops[0].kind, 'choice');
+    assert.equal(correction.ops[0].options.length, 2);
+    await app.call('/api/ask/proposals/' + correction.id + '/confirm', { cardChoices: { 0: last.id }, amounts: { 0: 12000 } });
+    assert.equal((await state()).transactions.find((t) => t.id === last.id).amount, 12000);
+    assert.equal((await state()).transactions.find((t) => t.id === duplicate.saved[0].id).amount, 2000);
+    await app.call('/api/assistant/messages', undefined, 'DELETE');
+    assert.deepEqual((await ask('¿Cuánto cupo me queda en esa?')).suggestions.sort(), [master.name, visa.name].sort());
+    const third = await createCard('Otra Visa');
+    await ask('¿Cuánto cupo tengo en Master prueba?');
+    const alternatives = await ask('¿Y en la otra?');
+    assert.deepEqual(alternatives.suggestions.sort(), [visa.name, third.name].sort());
+    assert.equal((await ask(third.name)).focus.cardId, third.id);
+    for (const name of ['Viaje playa', 'Viaje montaña']) await app.call('/api/plans', { kind: 'goal', name, amount: 90000 });
+    const goalDraft = (await ask('Aporta 10 mil a la meta Viaje')).draft;
+    const beach = goalDraft.ops[0].options.find((o) => o.label === 'Viaje playa');
+    const contribution = await app.call('/api/ask/proposals/' + goalDraft.id + '/confirm', { cardChoices: { 0: beach.id } });
+    assert.equal(contribution.draft.ops[0].planId, beach.id);
+    for (const name of ['Banco A', 'Banco B', 'Bolsillo']) await app.call('/api/accounts', { name, type: 'banco', balance: 50000 });
+    const transfer = (await ask('Transfiere 5 mil desde banco a bolsillo')).draft;
+    const source = transfer.ops[0].options.find((o) => o.label === 'Banco B');
+    const transferred = await app.call('/api/ask/proposals/' + transfer.id + '/confirm', { cardChoices: { 0: source.id } });
+    assert.equal(transferred.draft.ops[0].fromAccountId, source.id);
   } finally {
     if (app) await app.close();
     await rm(root, { recursive: true, force: true });
@@ -162,11 +204,14 @@ test('historial por tarjeta, compras diferidas, abonos y devoluciones sobreviven
     app = await launch(root);
     const st = (await fetchCard()).creditStatus;
     assert.deepEqual(st.history.map((s) => [s.cutDate, s.total, s.pending]), [
-      ['2025-01-15', 100000, 20000], ['2025-02-15', 100000, 100000],
+      ['2025-01-15', 100000, 20000], ['2025-02-15', 100000, 100000], ['2025-03-15', 160000, 160000],
     ]);
-    assert.deepEqual(st.statement.purchases.map((r) => r.amount), [100000, -40000]);
-    assert.equal(st.statement.pending, 60000);
-    assert.equal(st.statement.cutDate, '2025-03-15');
+    // El extracto de febrero quedó sin pagar: el corte de marzo lo vuelve a cobrar junto con la cuota y la devolución
+    const march = st.history[2];
+    assert.deepEqual(march.purchases.map((r) => r.amount), [100000, -40000]);
+    assert.equal(march.carried, 100000);
+    // Nadie lo pagó desde entonces: el último corte arrastra esos 160.000 y siguen vencidos
+    assert.deepEqual([st.statement.carried, st.statement.pending, st.statement.overdue, st.reminder.pending], [160000, 160000, true, 160000]);
     assert.equal(st.debt, 180000);
     assert.equal(st.available, 420000);
     assert.equal(st.history[0].payments.length, 1);
@@ -214,7 +259,10 @@ test('CSV, recurrentes, guardado y restauración en un destino vacío', { timeou
     assert.equal(restored.transactions.length, backup.data.transactions.length);
     assert.equal(restored.budgets.Transporte, 250000);
     assert.equal(restored.lists[0].name, 'Paseo');
-    assert.notEqual(restored.settings.token, JSON.parse(original).settings.token);
+    assert.equal(restored.settings.token, undefined);
+    const { token: restoredToken } = await app.call('/api/settings/token');
+    assert.ok(restoredToken);
+    assert.notEqual(restoredToken, JSON.parse(original).settings.token);
   } finally {
     if (app) await app.close();
     await rm(root, { recursive: true, force: true });
@@ -229,9 +277,10 @@ test('notificaciones con tarjeta de crédito ocupan cupo, avisan el sobrecupo y 
     const cash = await app.call('/api/accounts', { name: 'Ahorros', type: 'banco', balance: 500000, isDefault: true });
     const card = await app.call('/api/credit-cards', { name: 'Visa', issuer: 'Bancolombia', last4: '1234', limit: 100000, cutDay: 12, payDay: 25 });
     await app.call('/api/credit-cards', { name: 'Master', issuer: 'Davivienda', last4: '9876', limit: 100000, cutDay: 5, payDay: 20 });
-    const badDigits = await fetch(app.url + '/api/credit-cards/' + card.id, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ last4: '12a' }) });
+    const badDigits = await fetch(app.url + '/api/credit-cards/' + card.id, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Finanzas-Request': '1' }, body: JSON.stringify({ last4: '12a' }) });
     assert.equal(badDigits.status, 400);
-    const { settings: { token } } = await app.call('/api/state');
+    assert.equal((await app.call('/api/state')).settings.token, undefined);
+    const { token } = await app.call('/api/settings/token');
     const ingest = (text) => fetch(app.url + '/api/ingest', { method: 'POST',
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
       body: JSON.stringify({ source: 'notificacion', text }) });
@@ -248,7 +297,7 @@ test('notificaciones con tarjeta de crédito ocupan cupo, avisan el sobrecupo y 
     assert.equal(unknown.status, 400);
     assert.match((await unknown.json()).error, /últimos 4 dígitos/);
 
-    const withDebt = await fetch(app.url + '/api/accounts/' + card.id, { method: 'DELETE' });
+    const withDebt = await fetch(app.url + '/api/accounts/' + card.id, { method: 'DELETE', headers: { 'X-Finanzas-Request': '1' } });
     assert.equal(withDebt.status, 409);
     assert.equal((await ingest('Bancolombia: Pagaste $120.000 a tu T.Cred *1234')).status, 200);
     state = await app.call('/api/state');
@@ -279,7 +328,7 @@ test('configurar como crédito una cuenta vacía conserva su identificador y pro
     const used = await app.call('/api/accounts', { name: 'Cuenta con historial', type: 'banco', balance: 10000 });
     await app.call('/api/transactions', { amount: 10000, description: 'Taxi', accountId: used.id });
     const refused = await fetch(app.url + '/api/credit-cards/' + used.id, {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(config),
+      method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Finanzas-Request': '1' }, body: JSON.stringify(config),
     });
     assert.equal(refused.status, 409);
     const state = await app.call('/api/state');
@@ -305,7 +354,7 @@ test('compras, abonos y extracto de crédito conservan cupo, efectivo y recordat
     });
     assert.equal(card.creditStatus.available, 1880000);
     assert.equal((await app.call('/api/state')).settings.defaultAccountId, cash.id);
-    const demo = await fetch(app.url + '/api/demo', { method: 'POST' });
+    const demo = await fetch(app.url + '/api/demo', { method: 'POST', headers: { 'X-Finanzas-Request': '1' } });
     assert.equal(demo.status, 409);
     await app.call('/api/accounts/' + card.id + '/statement', {
       cutDate: shift(-5), dueDate: shift(2), total: 120000, minimum: 25000, externalPaid: 0,
@@ -336,7 +385,7 @@ test('compras, abonos y extracto de crédito conservan cupo, efectivo y recordat
     await app.call('/api/accounts', { name: 'Mastercard', issuer: 'Bancolombia', type: 'credito', limit: 500000, cutDay: 12, payDay: 25 });
     const { items: ambiguous } = await app.call('/api/parse', { text: 'compré 25 mil con la tarjeta de crédito Bancolombia' });
     assert.equal(ambiguous[0].accountId, '');
-    const refused = await fetch(app.url + '/api/transactions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items: ambiguous }) });
+    const refused = await fetch(app.url + '/api/transactions', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Finanzas-Request': '1' }, body: JSON.stringify({ items: ambiguous }) });
     assert.equal(refused.status, 400);
     await app.close();
     app = undefined;
@@ -366,12 +415,15 @@ test('abonos externos con fecha, reintento y conciliación de un extracto antigu
     old.accounts.find((a) => a.id === card.id).credit.statement.externalPaid = 5000;
     await writeFile(file, JSON.stringify(old));
     app = await launch(root);
+    let cut = statement.cutDate;
+    // El extracto de 2025 sigue en el historial; los cortes posteriores arrastran lo que quedó sin pagar
     const balances = async () => {
       const state = await app.call('/api/state');
       const status = state.accounts.find((a) => a.id === card.id).creditStatus;
       assert.equal(state.accounts.find((a) => a.id === 'efectivo').balance, 0);
       assert.equal(state.transactions.length, 0);
-      return [status.debt, status.available, status.statement.pending, status.statement.minimumStatus, state.transfers.length];
+      const st = [...status.history, status.statement].find((item) => item.cutDate === cut);
+      return [status.debt, status.available, st.pending, st.minimumStatus, state.transfers.length];
     };
     const external = { creditAction: 'payment', fromAccountId: '__external__', toAccountId: card.id,
       amount: 15000, date: '2025-01-15', requestId: 'a'.repeat(32) };
@@ -392,6 +444,7 @@ test('abonos externos con fecha, reintento y conciliación de un extracto antigu
     await app.call('/api/transfers/' + first.id, undefined, 'DELETE');
     assert.deepEqual(await balances(), [95000, 405000, 95000, 'overdue', 1]);
     await app.call(path, { ...statement, cutDate: '2025-02-01', dueDate: '2025-02-15' }, 'PUT');
+    cut = '2025-02-01';
     await app.call('/api/transfers/' + later.id, undefined, 'DELETE');
     assert.deepEqual(await balances(), [100000, 400000, 100000, 'overdue', 0]);
     await assert.rejects(app.call('/api/transfers', { ...external, date: '2099-01-01' }), /400/);
@@ -534,7 +587,7 @@ test('transferencias por texto, movimientos sin cuenta, categorías y borrado de
 
     // Si un elemento falla no se guarda nada del envío
     const failed = await fetch(app.url + '/api/transactions', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Finanzas-Request': '1' },
       body: JSON.stringify({ items: [{ amount: 5000, description: 'Pan' }, { type: 'transfer', amount: 1000, fromAccountId: nequi.id, toAccountId: 'no-existe' }] }),
     });
     assert.equal(failed.status, 400);
@@ -577,6 +630,479 @@ test('transferencias por texto, movimientos sin cuenta, categorías y borrado de
     // Los datos de ejemplo dejan saldos coherentes
     await app.call('/api/demo', {});
     assert.deepEqual(await balances(), { Efectivo: 250000, Bancolombia: 2500000, Nequi: 450000 });
+  } finally {
+    if (app) await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('CSRF, cabeceras de seguridad, Origin/Sec-Fetch-Site y aislamiento de token', { timeout: 20000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'finanzas-sec-'));
+  let app;
+  try {
+    app = await launch(root);
+    const expectedCsp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
+    for (const path of ['/api/state', '/']) {
+      const res = await fetch(app.url + path);
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(res.headers.get('x-frame-options'), 'DENY');
+      assert.equal(res.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
+      assert.equal(res.headers.get('content-security-policy'), expectedCsp);
+    }
+
+    // Mutaciones sin X-Finanzas-Request: 1 -> 403
+    for (const [method, path, body] of [
+      ['POST', '/api/transactions', { amount: 1000, description: 'Café' }],
+      ['PUT', '/api/settings', { theme: 'dark' }],
+      ['DELETE', '/api/accounts/efectivo', undefined],
+      ['POST', '/api/ask', { question: 'resumen' }],
+    ]) {
+      const res = await fetch(app.url + path, {
+        method,
+        headers: body ? { 'Content-Type': 'application/json' } : {},
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      assert.equal(res.status, 403, `${method} ${path}`);
+      assert.deepEqual(await res.json(), { error: 'Solicitud no permitida' });
+    }
+
+    // Origin / Sec-Fetch-Site
+    const badOrigin = await fetch(app.url + '/api/state', { headers: { Origin: 'https://evil.example' } });
+    assert.equal(badOrigin.status, 403);
+    for (const site of ['cross-site', 'same-site']) {
+      const badSite = await fetch(app.url + '/api/state', { headers: { 'Sec-Fetch-Site': site } });
+      assert.equal(badSite.status, 403, site);
+    }
+    for (const site of ['same-origin', 'none']) {
+      const okSite = await fetch(app.url + '/api/state', { headers: { 'Sec-Fetch-Site': site } });
+      assert.equal(okSite.status, 200, site);
+    }
+
+    // Token aislado de /api/state y PUT /api/settings, expuesto solo en /api/settings/token
+    const state = await app.call('/api/state');
+    assert.equal(state.settings.token, undefined);
+    const { token: initialToken } = await app.call('/api/settings/token');
+    assert.ok(initialToken);
+    const updatedSettings = await app.call('/api/settings', { regenerateToken: true }, 'PUT');
+    assert.equal(updatedSettings.token, undefined);
+    const { token: newToken } = await app.call('/api/settings/token');
+    assert.ok(newToken && newToken !== initialToken);
+
+    // /api/ingest exento de X-Finanzas-Request, pero valida Bearer antes de leer cuerpo grande
+    const huge = JSON.stringify({ text: 'x'.repeat(150_000) });
+    const badBearer = await fetch(app.url + '/api/ingest', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer invalido', 'Content-Type': 'application/json' },
+      body: huge,
+    });
+    assert.equal(badBearer.status, 401);
+
+    const tooBig = await fetch(app.url + '/api/ingest', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + newToken, 'Content-Type': 'application/json' },
+      body: huge,
+    });
+    assert.equal(tooBig.status, 413);
+    assert.ok((await tooBig.json()).error);
+
+    const ingested = await fetch(app.url + '/api/ingest', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + newToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'pasé 30 mil al bolsillo viaje desde efectivo' }),
+    });
+    assert.equal(ingested.status, 200);
+    const afterIngest = await app.call('/api/state');
+    assert.equal(afterIngest.transfers.length, 1);
+    assert.ok(afterIngest.accounts.some((a) => a.name === 'Bolsillo viaje'));
+  } finally {
+    if (app) await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('validaciones estrictas de montos, JSON, URLs, cuentas, listas, recurrentes y baseCurrency', { timeout: 25000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'finanzas-valid-'));
+  let app;
+  try {
+    app = await launch(root);
+    const rawJson = (path, body, method = 'POST') => fetch(app.url + path, {
+      method,
+      headers: { 'Content-Type': 'application/json', 'X-Finanzas-Request': '1' },
+      body: typeof body === 'string' ? body : JSON.stringify(body),
+    });
+
+    // JSON null, arreglo o primitivo -> 400
+    for (const bad of ['null', '[]', '123', '"texto"']) {
+      const r = await rawJson('/api/transactions', bad);
+      assert.equal(r.status, 400, bad);
+    }
+
+    // URL malformada -> 400 en lugar de 500
+    for (const badUrl of ['/%E0%A4%A', '/api/%E0%A4%A']) {
+      const r = await fetch(app.url + badUrl);
+      assert.equal(r.status, 400, badUrl);
+    }
+
+    // Tope MAX_MONEY (1e307) rechazado
+    const usdAcc = await app.call('/api/accounts', { name: 'Dólares', type: 'banco', currency: 'USD', balance: 100 });
+    const list = await app.call('/api/lists', { name: 'Casa', members: ['Ana', 'Luis'] });
+    for (const [method, path, payload] of [
+      ['POST', '/api/transactions', { amount: 1e307, description: 'Overflow' }],
+      ['POST', '/api/transfers', { fromAccountId: 'efectivo', toAccountId: usdAcc.id, amount: 1e307 }],
+      ['POST', '/api/accounts', { name: 'Gigante', type: 'banco', balance: 1e307 }],
+      ['PUT', '/api/accounts/efectivo', { balance: 1e307 }],
+      ['PUT', '/api/budgets', { Comida: 1e307 }],
+      ['POST', `/api/lists/${list.code}/expenses`, { amount: 1e307, paidBy: 'Ana', participants: ['Luis'] }],
+    ]) {
+      const r = await rawJson(path, payload, method);
+      assert.equal(r.status, 400, `${method} ${path}`);
+    }
+
+    // Transferencia demasiado pequeña para moneda destino -> 400 específico
+    const tiny = await rawJson('/api/transfers', { fromAccountId: 'efectivo', toAccountId: usdAcc.id, amount: 0.01 });
+    assert.equal(tiny.status, 400);
+    assert.equal((await tiny.json()).error, 'El monto es demasiado pequeño para convertirlo a la moneda destino');
+
+    // listExpense: participants no arreglo -> 400, y duplicados deduplicados
+    const badPart = await rawJson(`/api/lists/${list.code}/expenses`, { amount: 5000, paidBy: 'Ana', participants: 'Luis' });
+    assert.equal(badPart.status, 400);
+    const dedupList = await app.call(`/api/lists/${list.code}/expenses`, { amount: 40000, paidBy: 'Ana', participants: ['Ana', 'Ana', 'Luis'] });
+    assert.deepEqual(dedupList.expenses[0].participants, ['Ana', 'Luis']);
+
+    // PUT /api/accounts/:id con isDefault: false reasigna a otra cuenta elegible o devuelve 409 si no existe otra
+    const reassigned = await app.call('/api/accounts/efectivo', { isDefault: false }, 'PUT');
+    assert.equal(reassigned.id, 'efectivo');
+    assert.equal((await app.call('/api/state')).settings.defaultAccountId, usdAcc.id);
+    await app.call('/api/accounts/' + usdAcc.id, undefined, 'DELETE');
+    const noOther = await rawJson('/api/accounts/efectivo', { isDefault: false }, 'PUT');
+    assert.equal(noOther.status, 409);
+    assert.equal((await noOther.json()).error, 'Crea otra cuenta o marca otra como predeterminada primero');
+
+    // DELETE tarjeta de crédito con saldo a favor (> 0) -> 409 diferenciado
+    const card = await app.call('/api/credit-cards', { name: 'Visa', limit: 200000, cutDay: 15, payDay: 25 });
+    // Un abono no puede salir de dinero que la cuenta no tiene ni tener fecha futura
+    const broke = await rawJson('/api/transfers', { fromAccountId: 'efectivo', toAccountId: card.id, amount: 50000 });
+    assert.equal(broke.status, 400);
+    assert.match((await broke.json()).error, /Efectivo tiene/);
+    await app.call('/api/accounts/efectivo', { balance: 50000 }, 'PUT');
+    const future = await rawJson('/api/transfers', { fromAccountId: 'efectivo', toAccountId: card.id, amount: 50000, date: '2099-01-01' });
+    assert.equal(future.status, 400);
+    const futurePurchase = await rawJson('/api/transactions', { amount: 1000, accountId: card.id, date: '2099-01-01' });
+    assert.equal(futurePurchase.status, 400);
+    await app.call('/api/transfers', { fromAccountId: 'efectivo', toAccountId: card.id, amount: 50000 });
+    assert.equal((await app.call('/api/state')).accounts.find((a) => a.id === card.id).creditStatus.available, 250000);
+    const surplusDel = await rawJson('/api/accounts/' + card.id, undefined, 'DELETE');
+    assert.equal(surplusDel.status, 409);
+    assert.match((await surplusDel.json()).error, /saldo a favor/i);
+
+    // POST /api/recurring respeta accountId: null explícito
+    const rec = await app.call('/api/recurring', { amount: 15000, description: 'Sin cuenta', frequency: 'monthly', accountId: null });
+    assert.equal(rec.accountId, null);
+    const stateBeforeCurrency = await app.call('/api/state');
+    assert.equal(stateBeforeCurrency.transactions.find((t) => t.recurringId === rec.id).accountId, null);
+
+    // Cambio de baseCurrency convierte budgets, plans (goal + contributions + currency) y lists[].expenses
+    await app.call('/api/budgets', { Comida: 400000 }, 'PUT');
+    const goal = await app.call('/api/plans', { kind: 'goal', name: 'Fondo', amount: 800000 });
+    await app.call(`/api/plans/${goal.id}/contributions`, { amount: 200000 });
+    const expectedBudget = Math.max(0.01, Math.round((await app.call('/api/convert?amount=400000&from=COP&to=USD')).result * 100) / 100);
+    const expectedGoal = Math.max(0.01, Math.round((await app.call('/api/convert?amount=800000&from=COP&to=USD')).result * 100) / 100);
+    const expectedContrib = Math.max(0.01, Math.round((await app.call('/api/convert?amount=200000&from=COP&to=USD')).result * 100) / 100);
+    const expectedListExp = Math.max(0.01, Math.round((await app.call('/api/convert?amount=40000&from=COP&to=USD')).result * 100) / 100);
+
+    await app.call('/api/settings', { baseCurrency: 'USD' }, 'PUT');
+    const convertedState = await app.call('/api/state');
+    assert.equal(convertedState.budgets.Comida, expectedBudget);
+    const convGoal = convertedState.plans.find((p) => p.id === goal.id);
+    assert.equal(convGoal.currency, 'USD');
+    assert.equal(convGoal.amount, expectedGoal);
+    assert.equal(convGoal.contributions[0].amount, expectedContrib);
+    const convList = await app.call('/api/lists/' + list.code);
+    assert.equal(convList.baseCurrency, 'USD');
+    assert.equal(convList.expenses[0].amount, expectedListExp);
+  } finally {
+    if (app) await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('CSV neutraliza fórmulas y \\r, soporta "$ -45.900", omite filas inválidas y conserva duplicados', { timeout: 20000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'finanzas-csv-'));
+  let app;
+  try {
+    app = await launch(root);
+    await app.call('/api/categories', { type: 'expense', name: '+Cat' });
+    await app.call('/api/accounts', { name: '=Banco', type: 'banco', balance: 0 });
+    const card = await app.call('/api/credit-cards', { name: 'Visa', limit: 200000, cutDay: 10, payDay: 20 });
+    const { saved: [purchase] } = await app.call('/api/transactions', { amount: 50000, description: '=SUM(1,2)', category: '+Cat', date: '2025-02-10', accountId: card.id });
+    await app.call(`/api/transactions/${purchase.id}/refunds`, { amount: 10000, date: '2025-02-11' });
+    await app.call('/api/transactions', { amount: 12000, description: 'linea1\rlinea2', account: '=Banco', tags: ['=tag'], date: '2025-02-12' });
+
+    const exported = await app.call('/api/export.csv');
+    assert.match(exported, /"'=SUM\(1,2\)"|'=SUM\(1,2\)/);
+    assert.match(exported, /'\+Cat/);
+    assert.match(exported, /'=Banco/);
+    assert.match(exported, /'=tag/);
+    assert.match(exported, /"linea1\rlinea2"/);
+    assert.match(exported, /,-10000,/); // número negativo puro intacto sin apóstrofe
+
+    // Re-importar el propio CSV exportado detecta todos como duplicados
+    const reimport = await app.call('/api/import', exported);
+    assert.deepEqual(reimport, { imported: 0, pending: 0, skipped: 0, duplicates: 3 });
+
+    // "$ -45.900" y captura de errores de buildTx por fila sin abortar las demás
+    const mixedCsv = [
+      'fecha,descripcion,monto,moneda,cuotas',
+      '2025-03-01,Compra signo,"$ -45.900",COP,1',
+      '2025-03-02,Monto enorme,99999999999999999999,COP,1',
+      '2025-03-03,Moneda inválida,5000,XYZ,1',
+      '2025-03-04,Cuotas sin tarjeta,5000,COP,3',
+    ].join('\n');
+    const mixedRes = await app.call('/api/import', mixedCsv);
+    assert.deepEqual(mixedRes, { imported: 1, pending: 1, skipped: 3, duplicates: 0 });
+    const importedTx = (await app.call('/api/state')).transactions.find((t) => t.description === 'Compra signo');
+    assert.equal(importedTx.type, 'expense');
+    assert.equal(importedTx.amount, 45900);
+  } finally {
+    if (app) await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('loadDemo reutiliza cuenta Bancolombia existente, bloquea transferencias y /api/ask soporta nombres especiales', { timeout: 20000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'finanzas-demo-ask-'));
+  let app;
+  try {
+    app = await launch(root);
+    const existingBanco = await app.call('/api/accounts', { name: 'Bancolombia', type: 'banco', balance: 100 });
+    await app.call('/api/demo', {});
+    let state = await app.call('/api/state');
+    const accountIds = new Set(state.accounts.map((a) => a.id));
+    assert.ok(state.transactions.every((t) => accountIds.has(t.accountId)));
+    assert.ok(state.transactions.some((t) => t.accountId === existingBanco.id));
+    assert.ok(state.recurring[0].anchorDate);
+
+    // Con transferencia registrada (sin movimientos) también bloquea loadDemo
+    await app.call('/api/reset', {});
+    const nequi = await app.call('/api/accounts', { name: 'Nequi', type: 'billetera', balance: 50000 });
+    await app.call('/api/transfers', { fromAccountId: 'efectivo', toAccountId: nequi.id, amount: 10000 });
+    const blockedDemo = await fetch(app.url + '/api/demo', { method: 'POST', headers: { 'X-Finanzas-Request': '1' } });
+    assert.equal(blockedDemo.status, 409);
+
+    // /api/ask con cuenta "Cuenta (" y categoría "constructor"
+    await app.call('/api/reset', {});
+    const specialAcc = await app.call('/api/accounts', { name: 'Cuenta (', type: 'banco', balance: 250000 });
+    await app.call('/api/categories', { type: 'expense', name: 'constructor' });
+    await app.call('/api/budgets', { constructor: 100000 }, 'PUT');
+    await app.call('/api/transactions', { amount: 30000, description: 'Gasto', category: 'constructor', accountId: specialAcc.id });
+
+    const q1 = await app.call('/api/ask', { question: '¿Cuánto tengo en Cuenta (?' });
+    assert.match(q1.answer, /Cuenta \(:/);
+    const q2 = await app.call('/api/ask', { question: '¿Cómo va mi presupuesto?' });
+    assert.match(q2.answer, /constructor:/);
+    assert.doesNotMatch(q2.answer, /NaN|function/);
+    const q3 = await app.call('/api/ask', { question: '¿Cuánto gasté en constructor?' });
+    assert.match(q3.answer, /En constructor gastaste/);
+  } finally {
+    if (app) await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('Webhook de WhatsApp: verificación, HMAC, filtrado, deduplicación y atomicidad por mensaje', { timeout: 20000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'finanzas-wa-'));
+  let app;
+  const secret = 'wa-secret-prueba';
+  const phoneId = '123456789';
+  const verifyToken = 'wa-verify-token-env';
+  const sign = (body) => 'sha256=' + crypto.createHmac('sha256', secret).update(body).digest('hex');
+  try {
+    app = await launch(root, '', {
+      WHATSAPP_APP_SECRET: secret,
+      WHATSAPP_ALLOWED_NUMBERS: '573001112233',
+      WHATSAPP_PHONE_ID: phoneId,
+      WHATSAPP_VERIFY_TOKEN: verifyToken,
+    });
+
+    // GET verificación usa WHATSAPP_VERIFY_TOKEN
+    const badVerify = await fetch(`${app.url}/webhook/whatsapp?hub.mode=subscribe&hub.verify_token=malo&hub.challenge=123`);
+    assert.equal(badVerify.status, 403);
+    const okVerify = await fetch(`${app.url}/webhook/whatsapp?hub.mode=subscribe&hub.verify_token=${verifyToken}&hub.challenge=reto-ok`);
+    assert.equal(okVerify.status, 200);
+    assert.equal(await okVerify.text(), 'reto-ok');
+
+    const postWa = (payload, customSig) => {
+      const raw = JSON.stringify(payload);
+      return fetch(app.url + '/webhook/whatsapp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-hub-signature-256': customSig ?? sign(raw) },
+        body: raw,
+      });
+    };
+
+    // Firma inválida -> 401
+    assert.equal((await postWa({ object: 'whatsapp_business_account', entry: [] }, 'sha256=' + '0'.repeat(64))).status, 401);
+
+    // Objeto o phone_number_id distinto -> ignorado sin guardar
+    await postWa({
+      object: 'page',
+      entry: [{ changes: [{ value: { metadata: { phone_number_id: phoneId }, messages: [{ id: 'm0', from: '573001112233', type: 'text', text: { body: 'almuerzo 10 mil' } }] } }] }],
+    });
+    await postWa({
+      object: 'whatsapp_business_account',
+      entry: [{ changes: [{ value: { metadata: { phone_number_id: 'otro-id' }, messages: [{ id: 'm1', from: '573001112233', type: 'text', text: { body: 'almuerzo 10 mil' } }] } }] }],
+    });
+    assert.equal((await app.call('/api/state')).transactions.length, 0);
+
+    // Mensaje válido + duplicado + consulta ? + mensaje vacío + mensaje largo truncado + fallo atómico en lote
+    const makePayload = (messages) => ({
+      object: 'whatsapp_business_account',
+      entry: [{ changes: [{ value: { metadata: { phone_number_id: phoneId }, messages } }] }],
+    });
+    const rOk = await postWa(makePayload([
+      { id: 'wamid-1', from: '573001112233', type: 'text', text: { body: 'almuerzo 20 mil ' + 'x'.repeat(3000) } },
+      { id: 'wamid-1', from: '573001112233', type: 'text', text: { body: 'almuerzo 20 mil' } },
+      { id: 'wamid-empty', from: '573001112233', type: 'text', text: { body: '   ' } },
+      { id: 'wamid-q', from: '573001112233', type: 'text', text: { body: '?resumen' } },
+      { id: 'wamid-q', from: '573001112233', type: 'text', text: { body: '?resumen' } },
+      // Este mensaje falla a mitad de lote dentro de addTransactions (segundo monto > MAX_MONEY) -> atomicidad
+      { id: 'wamid-partial', from: '573001112233', type: 'text', text: { body: 'almuerzo 15 mil y taxi 99999999999999999999' } },
+      // Este mensaje falla con 400 porque menciona tarjeta sin existir ninguna tarjeta -> rollback limpio sin afectar wamid-1
+      { id: 'wamid-fail', from: '573001112233', type: 'text', text: { body: 'compré 50 mil con mi tarjeta de crédito' } },
+    ]));
+    assert.equal(rOk.status, 200);
+    let state = await app.call('/api/state');
+    assert.equal(state.transactions.length, 1);
+    assert.equal(state.transactions[0].whatsappId, 'wamid-1');
+    assert.equal(state.transactions[0].amount, 20000);
+    assert.equal(state.accounts.find((a) => a.id === 'efectivo').balance, -20000);
+
+    // Reintento de wamid-1 tras procesarse sigue deduplicado
+    await postWa(makePayload([{ id: 'wamid-1', from: '573001112233', type: 'text', text: { body: 'almuerzo 20 mil' } }]));
+    state = await app.call('/api/state');
+    assert.equal(state.transactions.length, 1);
+
+    // Sin WHATSAPP_VERIFY_TOKEN, GET /webhook/whatsapp usa settings.token
+    await app.close();
+    app = await launch(root, '', { WHATSAPP_APP_SECRET: secret, WHATSAPP_ALLOWED_NUMBERS: '573001112233' });
+    const { token: settingsToken } = await app.call('/api/settings/token');
+    const fallbackVerify = await fetch(`${app.url}/webhook/whatsapp?hub.mode=subscribe&hub.verify_token=${settingsToken}&hub.challenge=fallback-ok`);
+    assert.equal(fallbackVerify.status, 200);
+    assert.equal(await fallbackVerify.text(), 'fallback-ok');
+  } finally {
+    if (app) await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('Rate limiting en /api/ask, /api/ingest y /webhook/whatsapp devuelve 429', { timeout: 20000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'finanzas-rl-'));
+  let app;
+  try {
+    app = await launch(root, '', { WHATSAPP_APP_SECRET: 'sec', WHATSAPP_ALLOWED_NUMBERS: '573001112233' });
+    for (let i = 0; i < 20; i++) {
+      const r = await fetch(app.url + '/api/ask', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Finanzas-Request': '1' },
+        body: JSON.stringify({ question: 'hola' }),
+      });
+      assert.equal(r.status, 200);
+    }
+    const limitedAsk = await fetch(app.url + '/api/ask', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Finanzas-Request': '1' },
+      body: JSON.stringify({ question: 'hola' }),
+    });
+    assert.equal(limitedAsk.status, 429);
+    assert.ok(limitedAsk.headers.get('retry-after'));
+
+    for (let i = 0; i < 30; i++) {
+      const r = await fetch(app.url + '/api/ingest', { method: 'POST', headers: { Authorization: 'Bearer mal' } });
+      assert.equal(r.status, 401);
+    }
+    const limitedIngest = await fetch(app.url + '/api/ingest', { method: 'POST', headers: { Authorization: 'Bearer mal' } });
+    assert.equal(limitedIngest.status, 429);
+
+    for (let i = 0; i < 60; i++) {
+      const r = await fetch(app.url + '/webhook/whatsapp?hub.mode=subscribe&hub.verify_token=x');
+      assert.equal(r.status, 403);
+    }
+    const limitedWa = await fetch(app.url + '/webhook/whatsapp?hub.mode=subscribe&hub.verify_token=x');
+    assert.equal(limitedWa.status, 429);
+  } finally {
+    if (app) await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('los intereses del extracto quedan como gasto de la tarjeta y el total se valida contra la deuda registrada', { timeout: 20000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'finanzas-cargos-'));
+  let app;
+  try {
+    app = await launch(root);
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
+    const due = new Date(Date.parse(today + 'T00:00:00Z') + 15 * 86400000).toISOString().slice(0, 10);
+    const cash = await app.call('/api/accounts', { name: 'Ahorros', type: 'banco', balance: 200000 });
+    const card = await app.call('/api/credit-cards', { name: 'Visa', limit: 500000, cutDay: Number(today.slice(8)), payDay: 5 });
+    await app.call('/api/transactions', { amount: 100000, description: 'Mercado', accountId: card.id, date: today });
+    const path = '/api/accounts/' + card.id + '/statement';
+    const refused = await fetch(app.url + path, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Finanzas-Request': '1' },
+      body: JSON.stringify({ cutDate: today, dueDate: due, total: 108000 }) });
+    assert.equal(refused.status, 400);
+    assert.match((await refused.json()).error, /supera en/);
+    await app.call(path, { cutDate: today, dueDate: due, total: 108000, charges: 8000 }, 'PUT');
+    const fetchCard = async () => (await app.call('/api/state')).accounts.find((a) => a.id === card.id);
+    let state = await app.call('/api/state');
+    const charge = state.transactions.find((t) => t.statementCharge === today);
+    assert.deepEqual([charge.amount, charge.category, charge.accountId], [8000, 'Finanzas', card.id]);
+    assert.deepEqual([(await fetchCard()).creditStatus.debt, (await fetchCard()).creditStatus.statement.pending], [108000, 108000]);
+    // Editar el extracto reemplaza el cargo en vez de sumarlo otra vez
+    await app.call(path, { cutDate: today, dueDate: due, total: 105000, charges: 5000 }, 'PUT');
+    state = await app.call('/api/state');
+    assert.deepEqual(state.transactions.filter((t) => t.statementCharge).map((t) => t.amount), [5000]);
+    // El cargo solo se cambia desde el extracto: editarlo, borrarlo o devolverlo lo desincronizaría
+    const chargeId = state.transactions.find((t) => t.statementCharge).id;
+    const send = (url, method, body) => fetch(app.url + url, { method, headers: { 'Content-Type': 'application/json', 'X-Finanzas-Request': '1' },
+      body: body && JSON.stringify(body) });
+    for (const [url, method, body] of [['/api/transactions/' + chargeId, 'PUT', { amount: 1 }], ['/api/transactions/' + chargeId, 'DELETE'],
+      ['/api/transactions/' + chargeId + '/refunds', 'POST', { amount: 1000, date: today }]]) {
+      const locked = await send(url, method, body);
+      assert.equal(locked.status, 409, method + ' ' + url);
+      assert.match((await locked.json()).error, /edita el extracto/);
+    }
+    // Una compra con devoluciones no puede cambiar sus cuotas
+    const { saved: [shoes] } = await app.call('/api/transactions', { amount: 30000, description: 'Zapatos', accountId: card.id, date: today });
+    await app.call('/api/transactions/' + shoes.id + '/refunds', { amount: 10000, date: today });
+    assert.equal((await send('/api/transactions/' + shoes.id, 'PUT', { installments: 3 })).status, 409);
+    await app.call('/api/transfers', { fromAccountId: cash.id, toAccountId: card.id, amount: 125000 });
+    const paid = await fetchCard();
+    assert.deepEqual([paid.balance, paid.creditStatus.surplus, paid.creditStatus.statement.pending], [0, 0, 0]);
+  } finally {
+    if (app) await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+const bogotaToday = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
+test('corregir el día de corte el mismo día no deja grabado un corte intermedio', { timeout: 20000, skip: Number(bogotaToday.slice(8)) > 26 && 'necesita un día del mes menor que 27' }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'finanzas-dias-corte-'));
+  let app;
+  try {
+    app = await launch(root);
+    const [year, month, day] = bogotaToday.split('-').map(Number);
+    const thisMonth = year * 12 + month - 1;
+    const edit = (id, cutDay) => app.call('/api/credit-cards/' + id, { cutDay }, 'PUT');
+    // 28 → (día siguiente, por error) → 1: el corte de este mes sigue siendo el 28, no el intermedio
+    const card = await app.call('/api/credit-cards', { name: 'Visa', limit: 100000, cutDay: 28, payDay: 10 });
+    await edit(card.id, day + 1);
+    const fixed = await edit(card.id, 1);
+    assert.deepEqual(fixed.credit.pastTerms, [{ through: thisMonth, cutDay: 28, payDay: 10 }]);
+    assert.equal(fixed.creditStatus.nextCut, bogotaToday.slice(0, 8) + '28');
+    // 28 → 1 → 28: volver al día original no deja rastro
+    const other = await app.call('/api/credit-cards', { name: 'Master', limit: 100000, cutDay: 28, payDay: 10 });
+    await edit(other.id, 1);
+    assert.deepEqual((await edit(other.id, 28)).credit.pastTerms, []);
   } finally {
     if (app) await app.close();
     await rm(root, { recursive: true, force: true });
