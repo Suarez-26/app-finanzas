@@ -9,11 +9,11 @@ export const T = {
   // Errores generales
   generic: 'No pudimos completar la acción. Inténtalo de nuevo; si sigue, recarga la app.',
   offline: 'Sin conexión. Revisa tu internet e inténtalo de nuevo.',
-  offlineBanner: 'Sin conexión. Reintentaremos cuando vuelvas.',
+  offlineBanner: 'Sin conexión. Necesitas internet para cargar o guardar tus datos; reintentaremos al reconectar.',
   online: 'Conexión recuperada. Tus datos están al día.',
   serverStarting: 'Bolsillo se está iniciando. Inténtalo de nuevo en unos segundos.',
   startFailed: 'No pudimos abrir Bolsillo',
-  startOffline: 'Conéctate a internet para cargar tus datos. Lo que tengas escrito se conserva.',
+  startOffline: 'Conéctate a internet para cargar tus datos. Solo se conserva el borrador de registro en este dispositivo.',
   retry: 'Reintentar',
   retryNow: 'Reintentar ahora',
   undo: 'Deshacer',
