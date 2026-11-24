@@ -2,6 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createChatDraftStore } from '../lib/chat-drafts.js';
 
+test('el estado del chat detecta un borrador vencido antes de intentar confirmarlo', () => {
+  const store = createChatDraftStore({ ttlMs: 0 });
+  const { id } = store.store({ action: 'expense' });
+  assert.equal(store.has(id), false);
+  assert.throws(() => store.beginConfirm(id), { status: 404 });
+});
+
 const snapshot = {
   settings: { baseCurrency: 'COP', defaultAccountId: 'efectivo' },
   accounts: [{ id: 'efectivo', name: 'Efectivo', type: 'efectivo' }],

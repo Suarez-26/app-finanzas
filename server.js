@@ -795,9 +795,9 @@ function assistantView() {
 function recordExchange(question, payload, result) {
   const assistant = db.assistant;
   if (payload.focus) {
-    if (assistant.focus?.cardId) assistant.lastCardFocus = assistant.focus;
+    if (assistant.focus?.cardId && assistant.focus.status !== 'pending') assistant.lastCardFocus = assistant.focus;
     assistant.focus = payload.focus;
-    if (payload.focus.cardId) assistant.lastCardFocus = payload.focus;
+    if (payload.focus.cardId && payload.focus.status !== 'pending') assistant.lastCardFocus = payload.focus;
   }
   const at = new Date().toISOString();
   const notes = [];
@@ -889,7 +889,7 @@ async function decideChatDraft(id, decision, choices, amounts) {
   if (decision === 'discard') {
     chatDrafts.discard(id);
     await operation(() => {
-      if (db.assistant.focus?.draftId === id) db.assistant.focus = null;
+      if (db.assistant.focus?.draftId === id) db.assistant.focus = db.assistant.lastCardFocus;
       if (setDraftStatus(id, 'discarded')) save();
     });
     return;
@@ -1855,6 +1855,7 @@ const server = http.createServer({ requestTimeout: 30000 }, async (req, res) => 
               const msg = db.assistant.messages.find((m) => m.draft?.id === decision[1]);
               if (!msg) throw httpError(404, 'La propuesta ya no está en esta conversación.');
               (msg.choices ||= {})[index] = choice;
+              if (db.assistant.focus?.cardId && db.assistant.focus.status !== 'pending') db.assistant.lastCardFocus = db.assistant.focus;
               msg.focus = { draftId: decision[1], status: 'pending', [field]: choice };
               db.assistant.focus = msg.focus;
               save();

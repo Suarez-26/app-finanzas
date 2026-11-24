@@ -1,0 +1,31 @@
+[
+  {
+    "id": "cupo-con-abono-externo",
+    "turnos": [
+      { "pregunta": "¿Cuánto cupo me queda en la Visa?", "contiene": [["Visa"], ["2425000"], ["COP"]], "referencia": { "cardId": "visa", "period": "" } },
+      { "abono": { "tarjeta": "visa", "monto": 125000 } },
+      { "pregunta": "¿Y ahora cuánto cupo me queda?", "contiene": [["Visa"], ["2550000"], ["COP"], ["2026-11-21", "21 de noviembre"]], "noContiene": ["2425000", "qué tarjeta"], "referencia": { "cardId": "visa", "period": "" } },
+      { "pregunta": "¿Y en la otra?", "contiene": [["Mastercard"], ["1020000"], ["COP"]], "referencia": { "cardId": "master", "period": "" } }
+    ],
+    "efecto": { "abonos": 1, "compras": 0, "saldo": { "visa": -450000, "master": -480000 } }
+  },
+  {
+    "id": "periodo-y-cambio-de-tema",
+    "turnos": [
+      { "pregunta": "¿Cuánto cupo me queda en la Visa?", "contiene": [["Visa"], ["2425000"]], "referencia": { "cardId": "visa" } },
+      { "pregunta": "¿Y el mes pasado?", "contiene": [["2026-10-31"], ["Visa"]], "referencia": { "cardId": "visa", "period": "2026-10" } },
+      { "pregunta": "¿Cuánto tengo en efectivo?", "contiene": [["60000"]], "noContiene": ["de cupo"] },
+      { "pregunta": "¿Y ahorita cuánto cupo me queda?", "contiene": [["Visa"], ["2425000"]], "referencia": { "cardId": "visa", "period": "" } }
+    ],
+    "efecto": { "abonos": 0, "compras": 0, "saldo": { "visa": -575000 } }
+  },
+  {
+    "id": "pago-minimo-desconocido",
+    "turnos": [
+      { "pregunta": "¿Cuánto cupo me queda en la Visa?", "contiene": [["Visa"], ["2425000"]], "referencia": { "cardId": "visa" } },
+      { "pregunta": "¿Y el mínimo de esa tarjeta?", "contiene": [["Visa"], ["falta el pago mínimo", "no se ha informado el mínimo", "no hay pago mínimo registrado"]], "referencia": { "cardId": "visa" } },
+      { "pregunta": "¿Y en la otra?", "contiene": [["Mastercard"], ["32000"], ["2026-11-15", "15 de noviembre"]], "referencia": { "cardId": "master" } }
+    ],
+    "efecto": { "abonos": 0, "compras": 0, "saldo": { "master": -480000 } }
+  }
+]

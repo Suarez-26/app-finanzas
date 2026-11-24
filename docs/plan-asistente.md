@@ -15,3 +15,8 @@ La app ya tiene un resumen financiero, herramientas de consulta y propuestas que
 **Primer escenario de referencia.** «Ayer compré zapatos por 90 mil con tarjeta a tres cuotas» → elegir la tarjeta → confirmar → «¿cuánto vence en el próximo pago?» → «¿y en la otra tarjeta?». Para aprobar, debe existir una sola compra, la fecha debe corresponder a ayer y ambas respuestas deben coincidir con los cortes calculados por Bolsillo.
 
 **Criterio de entrega.** Exigir coincidencia exacta en los casos contables y cero escrituras sin confirmación. Revisar por separado las respuestas conversacionales con datos insuficientes. La respuesta esperada puede ser una pregunta breve, una explicación del dato que falta o una indicación de qué operación admite la app.
+
+### Evaluación reproducible
+
+- `npm run eval:asistente -- --modo local --dialogos` ejecuta los diálogos con datos ficticios y la hora de Bogotá.
+- `npm run eval:asistente -- --modo ambos --dialogos` compara el modo local con el proveedor configurado. `--salida resultados.json` guarda el detalle por turno y el efecto contable.

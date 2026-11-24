@@ -95,6 +95,15 @@ test('Registrar y Asistente cargan cada compra a su tarjeta y respetan las cuota
       [master.id, 10000, 'Pan', pending.items[0].date, 2]);
     await assert.rejects(app.call(choosePath, { cardChoices: { 0: visa.id } }), /404/);
     assert.match((await ask('¿Cuánto cupo me queda en esa?')).answer, /Master prueba.*152\.000/);
+    const historical = await ask('¿Y el mes pasado?');
+    assert.equal(historical.focus.cardId, master.id);
+    assert.notEqual(historical.focus.period, '');
+    const paymentDate = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
+    await app.call('/api/transfers', { fromAccountId: '__external__', toAccountId: master.id, creditAction: 'payment', date: paymentDate, amount: 10000 });
+    const current = await ask('¿Y ahora cuánto cupo me queda?');
+    assert.match(current.answer, /Master prueba.*162\.000/);
+    assert.equal(current.focus.period, '');
+    assert.equal((await state()).transfers.filter((transfer) => transfer.toAccountId === master.id).length, 1);
     assert.match((await ask('¿Y en la otra?')).answer, /Visa prueba.*110\.000/);
     assert.equal((await ask('¿Y el mes pasado?')).focus.cardId, visa.id);
     const duplicate = await app.call('/api/transactions', { description: 'Pan', amount: 2000, date: last.date });

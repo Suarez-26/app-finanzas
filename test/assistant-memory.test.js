@@ -59,6 +59,16 @@ test('el resumen avisa límites casi agotados, gastos inusuales y cobros próxim
   assert.match(view.tarjetasDeCredito.find((c) => c.nombre === 'Visa').estadoExtracto, /está pagado/);
 });
 
+test('el evaluador local repite los diálogos con fecha de Bogotá al cruzar medianoche UTC', async () => {
+  const child = spawn(process.execPath, ['scripts/eval-assistant.mjs', '--modo', 'local', '--dialogos'], { env: { ...process.env, TZ: 'UTC' } });
+  let output = '';
+  child.stdout.on('data', (chunk) => { output += chunk; });
+  child.stderr.on('data', (chunk) => { output += chunk; });
+  const [status] = await once(child, 'close');
+  assert.equal(status, 0, output);
+  assert.match(output, /13\/13 comprobaciones/);
+});
+
 // ---------- Streaming y memoria con proveedor simulado ----------
 
 function sse(events) {
@@ -84,6 +94,20 @@ async function withFetch(env, handler, run) {
 }
 const GEMINI = { AI_PROVIDER: 'gemini', GEMINI_API_KEY: 'x', GEMINI_MODEL: 'gemini-prueba', GEMINI_BASE_URL: 'http://simulado' };
 const OPENAI = { AI_PROVIDER: 'openai', OPENAI_API_KEY: 'x', OPENAI_MODEL: 'modelo', OPENAI_BASE_URL: 'http://simulado' };
+
+test('si el proveedor falla se conserva una respuesta local con su aviso', async () => {
+  await withFetch(OPENAI, () => new Response('{}', { status: 401 }), async (requests) => {
+    const events = [];
+    const response = await askAI('¿Cuánto cupo me queda en la Visa?', buildEvalDb(), String, new Date(2026, 10, 21), [],
+      { proposals: true, onEvent: (event) => events.push(event) });
+    assert.equal(requests.length, 1);
+    assert.equal(response.engine, 'local');
+    assert.equal(response.focus.cardId, 'visa');
+    assert.match(response.answer, /Visa.*2425000/);
+    assert.match(response.warning, /acceso|clave|permisos/);
+    assert.equal(events.at(-1).type, 'reset');
+  });
+});
 
 test('Gemini en streaming: avisa la consulta, entrega el texto por partes y guarda lo que debe recordar', async () => {
   await withFetch(GEMINI, (url, _body, n) => {
@@ -222,6 +246,10 @@ test('la conversación, la memoria y el estado de las propuestas se guardan; lo 
     assert.ok(third.answer);
     assert.match(requests.at(-1).input.at(-2).content, /\[Propuesta confirmada y guardada: Gasto · Pan\]/);
 
+    await app.call('/api/credit-cards', { name: 'Visa Memoria', limit: 550000, cutDay: 15, payDay: 25 });
+    const cardTurn = (await app.call('/api/ask', { question: '¿cuánto cupo me queda en Visa Memoria?' })).data;
+    assert.match(cardTurn.answer, /Visa Memoria.*550\.000/);
+
     // Muchas preguntas: la parte antigua se resume y se envía como contexto
     for (let i = 0; i < 11; i++) await app.call('/api/ask', { question: `pregunta ${i}` });
     for (let i = 0; i < 50 && !(await app.call('/api/assistant')).data.summarized; i++) await new Promise((r) => setTimeout(r, 100));
@@ -231,9 +259,16 @@ test('la conversación, la memoria y el estado de las propuestas se guardan; lo 
     const prompt = requests.at(-1).input.at(-1).content;
     assert.match(prompt, /"resumenConversacionAnterior":"- Preguntó varias veces por sus gastos."/);
     assert.ok(requests.at(-1).input.length <= 17);
+    assert.ok(!requests.at(-1).input.slice(0, -1).some((m) => m.content?.includes('cupo me queda en Visa Memoria')));
+    const resumed = (await app.call('/api/ask', { question: '¿y ahora cuánto cupo me queda?' })).data;
+    assert.match(resumed.answer, /Visa Memoria.*550\.000/);
 
     const cleared = (await app.call('/api/assistant/messages', undefined, 'DELETE')).data;
     assert.deepEqual([cleared.messages.length, cleared.memory.length, cleared.summarized], [0, 1, false]);
+    const changed = await app.call(`/api/assistant/memory/${cleared.memory[0].id}`, { text: 'Prefiero respuestas breves' }, 'PUT');
+    assert.equal(changed.status, 200);
+    assert.equal(changed.data.memory[0].text, 'Prefiero respuestas breves');
+    assert.equal((await app.call(`/api/assistant/memory/${cleared.memory[0].id}`, { text: 'Mi clave es 1234' }, 'PUT')).status, 400);
     const forgotten = (await app.call(`/api/assistant/memory/${cleared.memory[0].id}`, undefined, 'DELETE')).data;
     assert.equal(forgotten.memory.length, 0);
   } finally {
