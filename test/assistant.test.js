@@ -319,8 +319,12 @@ test('el asistente propone varios cambios y al confirmar se guardan todos o ning
     assert.equal(confirmed.status, 200, JSON.stringify(confirmed.data));
     const after = (await call('/api/state')).data;
     assert.equal(after.plans.find((p) => p.name === 'Moto').amount, 5000000);
-    assert.equal(after.recurring.find((r) => r.description === 'Gimnasio').frequency, 'monthly');
-    assert.equal(after.transactions.filter((t) => t.description === 'Gimnasio').length, 1);
+    const recurring = after.recurring.find((r) => r.description === 'Gimnasio');
+    assert.equal(recurring.frequency, 'monthly');
+    assert.equal(after.transactions.filter((t) => t.description === 'Gimnasio').length, 0);
+    const payment = await call(`/api/recurring/${recurring.id}/payments`, { dueDate: recurring.nextDate });
+    assert.equal(payment.status, 200);
+    assert.equal(payment.data.transaction.recurringId, recurring.id);
     const visa = after.accounts.find((a) => a.id === card.id);
     assert.deepEqual([visa.credit.statement.total, visa.credit.statement.minimum, visa.credit.statement.dueDate], [0, 0, '2099-01-17']);
     assert.equal(after.transactions.find((t) => t.id === mercado.id).description, 'Mercado del mes');

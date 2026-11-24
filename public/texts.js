@@ -81,7 +81,7 @@ export const T = {
   confirm: {
     plan: (name) => ({ title: `¿Eliminar el plan «${name}»?`, body: 'Tus movimientos no cambian; solo dejas de ver el avance de este plan.', confirm: 'Eliminar plan' }),
     goal: (name, n) => ({ title: `¿Eliminar la meta «${name}»?`, body: n === 1 ? 'Se borra su aporte. Tus saldos no cambian.' : n ? `Se borran sus ${n} aportes. Tus saldos no cambian.` : 'Tus saldos no cambian.', confirm: 'Eliminar meta' }),
-    recurring: (name) => ({ title: `¿Eliminar «${name}» de tus recurrentes?`, body: 'Los movimientos que ya se registraron se conservan; solo dejan de crearse nuevos.', confirm: 'Eliminar recurrente' }),
+    recurring: (name) => ({ title: `¿Eliminar «${name}» de tus recurrentes?`, body: 'Los pagos e ingresos registrados se conservan en Movimientos.', confirm: 'Eliminar recurrente' }),
     account: (name, n) => ({ title: `¿Eliminar ${name}?`, body: n === 1 ? 'Su único movimiento queda sin cuenta. Tus otras cuentas no cambian.' : n ? `Sus ${n} movimientos quedan sin cuenta. Tus otras cuentas no cambian.` : 'No tiene movimientos registrados.', confirm: 'Eliminar cuenta' }),
     card: (name, n) => ({ title: `¿Eliminar la tarjeta ${name}?`, body: n === 1 ? 'Su única compra queda sin cuenta y sus abonos mostrarán «Cuenta eliminada».' : n ? `Sus ${n} compras quedan sin cuenta y sus abonos mostrarán «Cuenta eliminada».` : 'No tiene compras registradas.', confirm: 'Eliminar tarjeta' }),
     category: (name, type) => ({ title: `¿Eliminar la categoría «${name}»?`, body: `Sus movimientos pasan a «${type === 'income' ? 'Otros ingresos' : 'Otros'}» y se quita su límite de gasto.`, confirm: 'Eliminar categoría' }),
@@ -98,7 +98,7 @@ export const T = {
     plans: { title: 'Aún no tienes planes', body: 'Pon un límite a una categoría o ahorra para una meta. Bolsillo te muestra el avance.', action: 'Crear mi primer plan' },
     plansActive: 'No tienes planes activos en este momento.',
     plansDone: 'Aquí verás los planes que termines.',
-    recurring: { title: 'Sin recurrentes', body: 'Agrega el arriendo, tus suscripciones o tu salario para que se registren solos.', action: 'Agregar recurrente' },
+    recurring: { title: 'Sin recurrentes', body: 'Programa recordatorios para el arriendo, tus suscripciones o tu salario.', action: 'Agregar recurrente' },
     lists: { title: 'Sin listas compartidas', body: 'Crea una lista para dividir gastos de un viaje o del apartamento.', action: 'Nueva lista' },
     listExpenses: 'Aún no hay gastos en esta lista.',
     categories: 'Sin gastos este mes.',

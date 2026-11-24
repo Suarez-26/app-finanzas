@@ -44,6 +44,7 @@ const ui = {
   prevView: 'inicio',
   prevNavIdx: 0,
   txDetailId: null,
+  recurringDetailId: null,
   trDetailId: null,
   hideDetailAmount: false,
   hideSummaryAmounts: false,
@@ -345,14 +346,14 @@ function usageBar(pct, label, { goal = false } = {}) {
 
 const safeMoney = (n, cur) => formatSafeMoney(n, cur, base());
 
-function txRow(t) {
+function txRow(t, { withDate = false } = {}) {
   const acc = accountById(t.accountId);
-  const meta = [esc(t.category), acc ? esc(acc.name) : ''].filter(Boolean).join(' · ');
+  const meta = [withDate ? esc(dayLabel(t.date)) : '', esc(t.category), acc ? esc(acc.name) : ''].filter(Boolean).join(' · ');
   const chips = [SOURCES[t.source] ? `<span class="chip">${SOURCES[t.source]}</span>` : '',
     ...t.tags.map((g) => `<span class="chip">#${esc(g)}</span>`)].join('');
   const foreign = t.currency !== base() ? `<span class="tx-sub num">${safeMoney(t.amount, t.currency)}</span>` : '';
   const income = t.type === 'income' || Boolean(t.refundOf);
-  return `<button class="tx" data-action="detail" data-id="${esc(t.id)}" data-swipe="tx">
+  return `<button class="tx" data-action="detail" data-id="${esc(t.id)}" ${withDate ? '' : 'data-swipe="tx"'}>
     ${catIcon(t.category, '', t.type)}
     <span class="grow"><span class="title">${esc(t.description)}</span><span class="meta">${meta}${chips ? `<span class="chips-inline">${chips}</span>` : ''}</span></span>
     <span class="tx-amounts"><span class="amount num ${income ? 'pos' : 'out'}">${income ? '+' : '−'} ${money(Math.abs(t.amountBase))}</span>${foreign}</span>
@@ -1158,37 +1159,73 @@ function planCard(plan) {
   </article>`;
 }
 
+function recurringStatus(rule, hasPayment, date) {
+  if (!rule.active) return statusChip('En pausa');
+  if (rule.nextDate < date) return statusChip('Vencido', 'warn');
+  if (rule.nextDate === date) return statusChip('Pendiente');
+  if (hasPayment) return statusChip(rule.type === 'income' ? 'Recibido' : 'Pagado', 'good', 'check');
+  return statusChip('Programado');
+}
+
 function planRecurring() {
-  const rows = [...S.recurring].sort((a, b) => Number(b.active) - Number(a.active) || a.nextDate.localeCompare(b.nextDate));
-  const badge = (r) => {
-    const [y, m, d] = r.nextDate.split('-').map(Number);
-    const mon = new Date(y, m - 1, d).toLocaleDateString('es', { month: 'short' }).replace('.', '');
-    return `<span class="date-badge ${r.active ? '' : 'off'}" aria-hidden="true"><b>${d}</b><small>${esc(mon)}</small></span>`;
-  };
-  if (!rows.length) return `<div class="card">${emptyState(T.empty.recurring, { icon: 'repeat', actionName: 'rec-new' })}</div>`;
-  return `<section class="card">
-      <h2>Próximos cobros e ingresos</h2>
-      ${rows.map((r) => `<div class="balance record-row">
-        <span class="grow">${badge(r)}<span><strong>${esc(r.description)}</strong>
-          <span class="small muted block">${FREQ[r.frequency]} · ${r.active ? dayLabel(r.nextDate) : 'en pausa'} · ${esc(r.category)}</span></span></span>
-        <span class="row record-actions"><span class="num ${r.type === 'income' ? 'pos' : ''}">${r.type === 'income' ? '+' : '−'} ${safeMoney(r.amount, r.currency)}</span>
-          <button class="btn icon" data-action="rec-toggle" data-id="${esc(r.id)}" data-active="${r.active}" aria-label="${r.active ? 'Pausar' : 'Reanudar'} ${esc(r.description)}">${ico(r.active ? 'pause' : 'play')}</button>
-          <button class="btn icon danger" data-action="rec-del" data-id="${esc(r.id)}" aria-label="Eliminar ${esc(r.description)}">${ico('trash')}</button></span>
-      </div>`).join('')}
+  const rules = [...S.recurring].sort((a, b) => Number(b.active) - Number(a.active) || a.nextDate.localeCompare(b.nextDate));
+  if (!rules.length) return `<div class="card">${emptyState(T.empty.recurring, { icon: 'repeat' })}</div>`;
+  const paid = new Set(S.transactions.map((tx) => tx.recurringId));
+  const date = today();
+  return `<div class="plan-cards">
+    ${rules.map((rule) => `<article class="card plan-card">
+      <button type="button" class="plan-card-open" data-action="rec-detail" data-id="${esc(rule.id)}" aria-label="Ver ${esc(rule.description)}">
+        ${catIcon(rule.category, '', rule.type)}
+        <span class="grow"><strong>${esc(rule.description)}</strong>
+          <span class="muted small">${rule.type === 'income' ? 'Ingreso' : 'Gasto'} · ${FREQ[rule.frequency]}</span>
+          <span class="muted small">${esc(rule.category)}</span>
+        </span>${recurringStatus(rule, paid.has(rule.id), date)}
+      </button>
+      <div class="plan-figures recurring-figures"><b>${safeMoney(rule.amount, rule.currency)}</b>
+        <span class="muted small">${dayLabel(rule.nextDate)}</span></div>
+    </article>`).join('')}
+  </div>`;
+}
+
+function viewRecurringDetail(rule) {
+  const id = esc(rule.id);
+  const income = rule.type === 'income';
+  const history = S.transactions.filter((tx) => tx.recurringId === rule.id)
+    .sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || '').localeCompare(a.createdAt || ''));
+  const date = today();
+  const canPay = rule.active && rule.nextDate <= date;
+  const status = recurringStatus(rule, history.length > 0, date);
+  return `${head(esc(rule.description), { back: 'rec-back', extra: status })}
+    <section class="card recurring-detail">
+      <div class="balance"><span>${income ? 'Ingreso' : 'Gasto'} · ${FREQ[rule.frequency]}</span><strong>${safeMoney(rule.amount, rule.currency)}</strong></div>
+      <div class="balance"><span>Próxima fecha</span><strong>${dayLabel(rule.nextDate)}</strong></div>
+      <div class="balance"><span>Cuenta</span><strong>${esc(accountById(rule.accountId)?.name || 'Sin cuenta')}</strong></div>
+      <div class="balance"><span>Categoría</span><strong>${esc(rule.category)}</strong></div>
+      ${canPay ? `<button class="btn primary block recurring-pay" data-action="rec-pay" data-id="${id}" data-date="${esc(rule.nextDate)}">${ico('check')} ${income ? 'Marcar como recibido' : 'Marcar como pagado'}</button>` : ''}
+      <div class="recurring-actions" role="group" aria-label="Acciones del recurrente">
+        <button class="btn ghost" data-action="rec-edit" data-id="${id}">${ico('pencil')} Editar</button>
+        <button class="btn ghost" data-action="rec-toggle" data-id="${id}" data-active="${rule.active}">${ico(rule.active ? 'pause' : 'play')} ${rule.active ? 'Pausar' : 'Reanudar'}</button>
+        <button class="btn ghost danger" data-action="rec-del" data-id="${id}">${ico('trash')} Eliminar</button>
+      </div>
+    </section>
+    <section class="card recurring-history">
+      <h2>${income ? 'Ingresos registrados' : 'Pagos realizados'}</h2>
+      ${history.length ? history.map((tx) => txRow(tx, { withDate: true })).join('') : '<p class="muted">Aún no hay movimientos registrados.</p>'}
     </section>`;
 }
 
 function viewPlan() {
+  const rule = S.recurring.find((r) => r.id === ui.recurringDetailId);
+  if (rule) return viewRecurringDetail(rule);
   const recurring = ui.planTab === 'recurrentes';
-  if (recurring) return `${head('Recurrentes', { back: 'plan-back', extra: `<button class="btn primary small" data-action="rec-new">${ico('plus')} Agregar</button>` })}
+  if (recurring) return `${head('Recurrentes', { back: 'plan-back' })}
     ${planRecurring()}`;
   const plans = plansForToday();
   const complete = ui.planTab === 'complete';
   const counts = { active: plans.filter((p) => !p.complete).length, complete: plans.filter((p) => p.complete).length };
   const tab = (v, label, icon) => `<button type="button" data-action="plan-tab" data-tab="${v}" aria-pressed="${ui.planTab === v}">${ico(icon)}${label}<span class="count">${counts[v]}</span></button>`;
-  const header = head('Plan', { extra: `<button type="button" class="btn ghost small" data-action="plan-tab" data-tab="recurrentes">${ico('repeat')} Recurrentes</button>
-    ${plans.length ? `<button type="button" class="btn primary small" data-action="plan-create" aria-haspopup="dialog">${ico('plus')} Crear plan</button>` : ''}` });
-  if (!plans.length) return `${header}<div class="card">${emptyState(T.empty.plans, { icon: 'target', actionName: 'plan-create' })}</div>`;
+  const header = head('Plan', { extra: `<button type="button" class="btn ghost small" data-action="plan-tab" data-tab="recurrentes">${ico('repeat')} Recurrentes</button>` });
+  if (!plans.length) return `${header}<div class="card">${emptyState(T.empty.plans, { icon: 'target' })}</div>`;
   const visible = plans.filter((plan) => plan.complete === complete);
   return `${header}<div class="plan-tabs seg wide" role="group" aria-label="Estado de los planes">
     ${tab('active', 'Activos', 'clock')}${tab('complete', 'Completados', 'check')}
@@ -1338,19 +1375,25 @@ function openPlanDetail(plan, range = plan.range, focusStep) {
   }
 }
 
-function openRecurringDialog() {
-  openFormDialog('Nueva transacción recurrente', 'recurring', `
+function openRecurringDialog(rule) {
+  const type = rule?.type || 'expense';
+  openFormDialog(rule ? 'Editar recurrente' : 'Nueva transacción recurrente', 'recurring', `
       <div class="fields dialog-fields">
-        <label>Tipo<select name="type" data-retype>${SEL}${opts([['expense', 'Gasto'], ['income', 'Ingreso']], 'expense')}</select></label>
-        <label class="full-field">Descripción<input name="description" required placeholder="Arriendo, Netflix, salario…"></label>
-        <label>Monto<input name="amount" ${moneyField()} required></label>
-        <label>Moneda<select name="currency">${SEL}${opts(S.currencies, base())}</select></label>
-        <label>Cuenta<select name="accountId">${SEL}<option value="">Sin cuenta</option>${accountOpts(S.settings.defaultAccountId)}</select></label>
-        <label>Categoría<select name="category">${SEL}<option value="">Automática</option>${catOpts('expense')}</select></label>
-        <label>Frecuencia<select name="frequency">${SEL}${opts(Object.entries(FREQ), 'monthly')}</select></label>
-        <label>Próxima fecha<input name="nextDate" type="date" value="${today()}" required></label>
+        <label>Tipo<select name="type" data-retype>${SEL}${opts([['expense', 'Gasto'], ['income', 'Ingreso']], type)}</select></label>
+        <label class="full-field">Descripción<input name="description" value="${esc(rule?.description || '')}" required placeholder="Arriendo, Netflix, salario…"></label>
+        <label>Monto<input name="amount" ${moneyField(rule?.amount)} required></label>
+        <label>Moneda<select name="currency">${SEL}${opts(S.currencies, rule?.currency || base())}</select></label>
+        <label>Cuenta<select name="accountId">${SEL}<option value="">Sin cuenta</option>${accountOpts(rule ? rule.accountId : S.settings.defaultAccountId)}</select></label>
+        <label>Categoría<select name="category">${SEL}<option value="">Automática</option>${catOpts(type, rule?.category)}</select></label>
+        <label>Frecuencia<select name="frequency">${SEL}${opts(Object.entries(FREQ), rule?.frequency || 'monthly')}</select></label>
+        <label>Próxima fecha<input name="nextDate" type="date" value="${esc(rule?.nextDate || today())}" required></label>
       </div>
-      <p class="muted small form-note">Si eliges hoy o una fecha anterior, se registrarán los movimientos pendientes al guardar.</p>`, 'Agregar recurrente');
+      <p class="muted small form-note">El movimiento se crea al marcar el pago o el ingreso desde el detalle.</p>`, rule ? 'Guardar cambios' : 'Agregar recurrente');
+  if (rule) {
+    const form = $('#dialog form');
+    form.dataset.id = rule.id;
+    form.dataset.nextDate = rule.nextDate;
+  }
 }
 
 function viewLista() {
@@ -1449,7 +1492,7 @@ function chatProposal(message) {
     : draft.action === 'budget'
     ? draft.budgets.map(row => `<li><strong>${esc(row.category)}</strong><br>${row.previous === null ? 'Sin límite' : exactMoney(row.previous, draft.baseCurrency)} → ${exactMoney(row.amount, draft.baseCurrency)} (${esc(draft.baseCurrency)})</li>`)
     : draft.items.map(row => `<li><strong>${esc(row.description)} · ${exactMoney(row.amount, row.currency)} (${esc(row.currency)})</strong><br>${esc(row.category)} · ${draft.action === 'recurring' ? esc(FREQ[row.frequency]) + ' · Desde ' : ''}${esc(row.date)}
-      ${row.account ? `<br>${esc(row.account)}${row.installments ? ` · ${T.plural(row.installments, 'cuota', 'cuotas')}` : ''}` : ''}${row.recordToday ? '<br>También se registrará el primer gasto hoy.' : ''}</li>`);
+      ${row.account ? `<br>${esc(row.account)}${row.installments ? ` · ${T.plural(row.installments, 'cuota', 'cuotas')}` : ''}` : ''}${draft.action === 'recurring' ? '<br>Registro manual desde Recurrentes.' : ''}</li>`);
   const status = { saved: 'Listo, lo guardamos.', discarded: 'Descartaste la propuesta. No se guardó nada.', expired: 'La propuesta venció. Pide una nueva si aún la necesitas.' }[message.draftStatus];
   const rows = draft.items || draft.ops || [];
   const cards = creditAccounts();
@@ -1696,23 +1739,26 @@ function render() {
   if (ui.txDetailId && !detailTx) ui.txDetailId = null;
   const detailTr = !detailTx && ui.trDetailId ? (S.transfers || []).find((t) => t.id === ui.trDetailId) : null;
   if (ui.trDetailId && !detailTr) ui.trDetailId = null;
-  const isSubview = !!(detailTx || detailTr || ui.view === 'asistente');
+  const recurringDetail = ui.view === 'plan' && S.recurring.some((r) => r.id === ui.recurringDetailId);
+  const isSubview = !!(detailTx || detailTr || recurringDetail || ui.view === 'asistente');
   document.body.classList.toggle('subview', isSubview);
-  // El botón flotante solo vive en Inicio (registrar movimiento) y en Plan (crear un plan)
+  // El botón flotante usa la acción de creación de la pantalla activa.
   const register = $('#register-fab');
   const planFab = ui.view === 'plan';
+  const recurringFab = planFab && ui.planTab === 'recurrentes';
+  const label = recurringFab ? 'Agregar recurrente' : planFab ? 'Crear plan' : 'Registrar movimiento';
   register.hidden = isSubview || !['inicio', 'plan'].includes(ui.view);
-  register.dataset.action = planFab ? 'plan-create' : 'capture';
-  register.setAttribute('aria-label', planFab ? 'Crear plan' : 'Registrar movimiento');
-  register.title = planFab ? 'Crear plan' : 'Registrar movimiento';
+  register.dataset.action = recurringFab ? 'rec-new' : planFab ? 'plan-create' : 'capture';
+  register.setAttribute('aria-label', label);
+  register.title = label;
   register.setAttribute('aria-haspopup', 'dialog');
-  register.lastElementChild.textContent = planFab ? 'Crear plan' : 'Registrar';
+  register.lastElementChild.textContent = planFab ? label : 'Registrar';
   $('#nav').innerHTML = navHtml();
   syncNavPill();
   const main = $('#main');
   main.innerHTML = detailTx ? viewTxDetail(detailTx) : detailTr ? viewTransferDetail(detailTr) : (VIEWS[ui.view] || viewInicio)();
   enhanceControls(main);
-  const nextView = detailTx ? `tx:${detailTx.id}` : detailTr ? `tr:${detailTr.id}` : ui.view === 'listas' && ui.list ? `lista:${ui.list.code}` : `${ui.view}:${ui.view === 'plan' ? ui.planTab : ''}`;
+  const nextView = detailTx ? `tx:${detailTx.id}` : detailTr ? `tr:${detailTr.id}` : recurringDetail ? `rec:${ui.recurringDetailId}` : ui.view === 'listas' && ui.list ? `lista:${ui.list.code}` : `${ui.view}:${ui.view === 'plan' ? ui.planTab : ''}`;
   const changed = Boolean(renderedView) && nextView !== renderedView;
   renderedView = nextView;
   afterRender(main, changed);
@@ -2396,7 +2442,12 @@ async function analyze(source = 'manual') {
     $('#capture-steps').innerHTML = captureSteps(2);
     motion($$('#preview .preview-item'), { opacity: [0, 1], y: [12, 0] }, { delay: stagger(0.04), duration: 0.22 });
   } catch (e) {
-    if ($('#capture') === box) setCaptureError(e.message); else throw e;
+    if ($('#capture') === box) {
+      ui.preview = null;
+      renderPreview(false);
+      $('#capture-steps').innerHTML = captureSteps(1);
+      setCaptureError(e.message);
+    } else throw e;
   } finally { btn.disabled = false; btn.classList.remove('is-busy'); btn.textContent = T.analyze; }
 }
 
@@ -2635,6 +2686,7 @@ const actions = {
     ui.view = view;
     ui.txDetailId = null;
     ui.trDetailId = null;
+    ui.recurringDetailId = null;
     if (el.dataset.tab) ui.planTab = el.dataset.tab;
     if (el.dataset.section) ui.scrollTo = el.dataset.section;
     if (ui.view !== 'listas') ui.list = null;
@@ -2879,10 +2931,10 @@ const actions = {
   },
   async 'pv-save'(el) {
     if (el.disabled) return;
-    const invalidAmount = $('.preview-item input:invalid');
-    if (invalidAmount) {
-      invalidAmount.closest('details').open = true;
-      invalidAmount.reportValidity();
+    const invalidField = $('.preview-item input:invalid');
+    if (invalidField) {
+      invalidField.closest('details').open = true;
+      invalidField.reportValidity();
       return;
     }
     syncPreview();
@@ -2969,17 +3021,52 @@ const actions = {
     loadedToken = '';
     await api('/api/settings', { method: 'PUT', body: { regenerateToken: true } }); await reload(); toast(T.tokenNew);
   },
-  'rec-new': openRecurringDialog,
+  'rec-new': () => openRecurringDialog(),
+  'rec-edit'(el) {
+    const rule = S.recurring.find((r) => r.id === el.dataset.id);
+    if (rule) openRecurringDialog(rule);
+  },
+  'rec-detail'(el) {
+    ui.view = 'plan';
+    ui.planTab = 'recurrentes';
+    ui.recurringDetailId = el.dataset.id;
+    render();
+    scrollTo(0, 0);
+    $('#main').focus({ preventScroll: true });
+  },
+  'rec-back'() {
+    ui.recurringDetailId = null;
+    render();
+    scrollTo(0, 0);
+  },
+  async 'rec-pay'(el) {
+    el.disabled = true;
+    try {
+      const { transaction } = await api('/api/recurring/' + el.dataset.id + '/payments', {
+        method: 'POST', body: { dueDate: el.dataset.date, date: today() },
+      });
+      await reload();
+      toast(transaction.type === 'income' ? 'Ingreso registrado' : 'Pago registrado');
+    } catch (error) {
+      if (error.status === 409) await reload();
+      throw error;
+    } finally {
+      el.disabled = false;
+    }
+  },
   async 'rec-toggle'(el) {
     const active = el.dataset.active !== 'true';
     await api('/api/recurring/' + el.dataset.id, { method: 'PUT', body: { active } });
     await reload();
-    notify(active ? 'Recurrente reanudado' : 'Recurrente en pausa. No se crearán movimientos hasta que lo reanudes.', { type: 'info' });
+    notify(active ? 'Recurrente reanudado' : 'Recurrente en pausa', { type: 'info' });
   },
   async 'rec-del'(el) {
     const rule = S.recurring.find((r) => r.id === el.dataset.id);
     if (!rule || !(await askConfirm(T.confirm.recurring(rule.description)))) return;
-    await api('/api/recurring/' + rule.id, { method: 'DELETE' }); await reload(); toast(T.recurringDeleted);
+    await api('/api/recurring/' + rule.id, { method: 'DELETE' });
+    if (ui.recurringDetailId === rule.id) ui.recurringDetailId = null;
+    await reload();
+    toast(T.recurringDeleted);
   },
   'acc-new': () => openAccountDialog(),
   'acc-edit': (el) => openAccountDialog(accountById(el.dataset.id)),
@@ -3215,7 +3302,17 @@ const forms = {
       if (open && plan.complete) notify(`¡Meta cumplida! Completaste «${plan.name}».`, { type: 'success' });
     });
   },
-  async recurring(data) { await api('/api/recurring', { method: 'POST', body: data }); $('#dialog').close(); await reload(); toast(T.recurringSaved); },
+  async recurring(data, form) {
+    const id = form.dataset.id;
+    if (id) data.expectedNextDate = form.dataset.nextDate;
+    await saveSheetForm(form, () => api(id ? '/api/recurring/' + id : '/api/recurring', {
+      method: id ? 'PUT' : 'POST', body: data,
+    }), async (_rule, open) => {
+      if (open) $('#dialog').close();
+      await reload();
+      toast(id ? 'Recurrente actualizado' : T.recurringSaved);
+    });
+  },
   async 'credit-card'(data, form) {
     const id = form.dataset.id;
     await saveSheetForm(form, async () => {

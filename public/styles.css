@@ -620,11 +620,13 @@ body:has(.dialog[open]) .toasts, .dialog .toasts { bottom: calc(16px + env(safe-
 .balance > * { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .balance .row.nowrap { flex-wrap: wrap; }
 .balance > .num { white-space: normal; text-align: right; }
-.date-badge { width: 48px; height: 48px; border-radius: 15px; flex: none; background: var(--accent-soft); color: var(--accent-text); display: grid; place-items: center; align-content: center; line-height: 1.05; }
-.date-badge b { font: 700 17px/1 var(--display); }
-.date-badge small { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }
-.date-badge.off { background: var(--surface-2); color: var(--muted); }
 .record-actions { gap: 4px; }
+.recurring-pay { margin-top: 12px; }
+.recurring-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin-top: 10px; }
+.recurring-actions .btn { min-height: 44px; min-width: 0; padding-inline: 4px; gap: 5px; font-size: 13px; }
+.recurring-actions .btn > .i { flex: none; width: 16px; height: 16px; }
+.recurring-figures { flex-wrap: wrap; }
+.recurring-history { margin-top: 16px; }
 @media (max-width: 520px) {
   .record-row { flex-wrap: wrap; gap: 6px 12px; min-width: 0; }
   .record-row > .grow { flex-basis: 100%; overflow-wrap: anywhere; }

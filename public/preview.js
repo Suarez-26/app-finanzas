@@ -14,9 +14,10 @@ export function previewSummary(it, ctx) {
       <span class="item-amount num">${Number.isFinite(amount) && amount > 0 ? ctx.safeMoney(amount, it.currency || fromAcc?.currency || ctx.baseCurrency) : ''}</span>
       ${ctx.chevIcon}`;
   }
-  const acc = ctx.accountById(it.creditAction ? it.accountId : it.accountId || ctx.defaultAccountId);
+  const acc = ctx.accountById(it.creditAction || it.recurringId ? it.accountId : it.accountId || ctx.defaultAccountId);
+  const category = it.recurringId ? 'Recurrente' : it.category;
   return `${ctx.catIcon(it.category, '', it.type)}
-    <span class="grow"><div class="item-title">${esc(it.description || it.category)}</div><div class="item-meta">${esc(it.category)}${acc ? ` · ${esc(acc.name)}` : it.creditAction ? ' · Elegir tarjeta' : ''} · ${esc(when)}</div></span>
+    <span class="grow"><div class="item-title">${esc(it.description || it.category)}</div><div class="item-meta">${esc(category)}${acc ? ` · ${esc(acc.name)}` : it.creditAction ? ' · Elegir tarjeta' : ''} · ${esc(when)}</div></span>
     <span class="item-amount num ${it.type === 'income' ? 'pos' : 'out'}">${it.type === 'income' ? '+' : '−'} ${Number.isFinite(amount) ? ctx.safeMoney(amount, it.currency || ctx.baseCurrency) : ''}</span>
     ${ctx.chevIcon}`;
 }
@@ -62,11 +63,26 @@ export function previewNoteHtml(it, index, ctx) {
 export function previewHtml(ctx, open = new Set()) {
   if (!ctx.preview || !ctx.preview.length) return '';
   const n = ctx.preview.length;
+  const confirmLabel = n === 1 && ctx.preview[0].recurringId ? 'Confirmar pago' : 'Guardar ' + T.plural(n, 'movimiento', 'movimientos');
   return `<div class="preview">
     <div class="step-title"><span class="step-dot">2</span><strong>Revisa ${n === 1 ? 'el movimiento' : `los ${n} movimientos`}</strong>
       <span class="chip">${ctx.engine === 'ia' ? `${ctx.ico('spark')} Con IA` : 'Analizador local'}</span></div>
     <div class="preview-list">
     ${ctx.preview.map((it, i) => {
+      if (it.recurringId) return `<details class="preview-item" data-i="${i}" ${open.has(i) ? 'open' : ''}>
+        <summary>${previewSummary(it, ctx)}</summary>
+        <div class="preview-body">
+          <div class="row between nowrap">
+            <strong>Pago de recurrente</strong>
+            <button type="button" class="btn icon danger" data-action="pv-remove" data-i="${i}" aria-label="Quitar «${esc(it.description)}» de la lista">${ctx.ico('trash')}</button>
+          </div>
+          <p class="muted small">Programado para el ${esc(dayLabel(it.recurringDueDate))}.</p>
+          <div class="fields">
+            <label>Monto en ${esc(it.currency)}<input data-f="amount" ${ctx.moneyField(it.amount)} required></label>
+            <label>Fecha del pago<input data-f="date" type="date" value="${esc(it.date)}" max="${today()}" required></label>
+          </div>
+        </div>
+      </details>`;
       const isTransfer = it.type === 'transfer';
       const payment = it.creditAction === 'payment';
       const purchase = it.creditAction === 'purchase';
@@ -119,6 +135,6 @@ export function previewHtml(ctx, open = new Set()) {
     </div>
     <p class="muted small preview-hint">Toca cualquier movimiento para corregirlo antes de guardar.</p>
     <p class="form-error preview-error" role="alert"></p>
-    <div class="preview-foot"><button type="button" class="btn primary grow" data-action="pv-save">${ctx.ico('check')} Guardar ${T.plural(n, 'movimiento', 'movimientos')}</button><button type="button" class="btn ghost" data-action="pv-cancel">Descartar</button></div>
+    <div class="preview-foot"><button type="button" class="btn primary grow" data-action="pv-save">${ctx.ico('check')} ${confirmLabel}</button><button type="button" class="btn ghost" data-action="pv-cancel">Descartar</button></div>
   </div>`;
 }

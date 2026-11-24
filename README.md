@@ -109,6 +109,8 @@ El asistente también puede **proponer cambios**: gastos e ingresos, compras a c
 
 El chat puede preparar gastos, cambios de límites mensuales y pagos recurrentes con fecha inicial desde hoy. Revisa la propuesta y pulsa **Confirmar** para guardarla o **Descartar** para cancelarla. Una propuesta dura 15 minutos y solo puede aplicarse una vez.
 
+En **Plan → Recurrentes**, abre un recordatorio para editarlo, pausarlo o eliminarlo y consultar sus movimientos. A partir de la fecha programada, pulsa **Marcar como pagado** o **Marcar como recibido** para registrar el movimiento con la fecha de hoy y avanzar una ocurrencia. Los movimientos registrados se conservan al eliminar el recordatorio.
+
 ## Usarla desde el teléfono
 
 Por defecto, el servidor solo acepta conexiones de este computador. Para usar la app desde el teléfono, configura Firebase y publica el servidor detrás de un proxy HTTPS que conserve la cabecera `Host`. Pon `APP_ORIGIN` con la URL pública exacta y usa `HOST=0.0.0.0` solo si el proxy o el entorno lo requiere. El modo local solo escucha en la interfaz de loopback.

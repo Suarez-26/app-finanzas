@@ -233,6 +233,68 @@ test('historial por tarjeta, compras diferidas, abonos y devoluciones sobreviven
   }
 });
 
+test('Escribe o dicta y Asistente vinculan pagos con sus recurrentes y reutilizan el monto', { timeout: 20000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'finanzas-pago-recurrente-'));
+  let app;
+  try {
+    app = await launch(root);
+    const due = '2024-01-31';
+    const account = await app.call('/api/accounts', { name: 'Ahorros', type: 'banco', balance: 300000 });
+    const claro = await app.call('/api/recurring', { description: 'Claro plan', frequency: 'monthly', nextDate: due,
+      amount: 53900, accountId: account.id, category: 'Servicios' });
+    const parse = (text) => app.call('/api/parse', { text });
+    const state = () => app.call('/api/state');
+    const { items: [payment] } = await parse('Pague el plan de claro');
+    assert.deepEqual([payment.recurringId, payment.recurringDueDate, payment.description, payment.accountId, payment.amount, payment.currency],
+      [claro.id, due, 'Claro plan', account.id, 53900, 'COP']);
+    assert.equal((await state()).transactions.length, 0);
+    await assert.rejects(app.call('/api/transactions', { items: [payment, { amount: 0 }] }), /400/);
+    assert.equal((await state()).recurring.find((r) => r.id === claro.id).nextDate, due);
+    const requests = await Promise.all([
+      app.call('/api/transactions', { items: [payment] }), app.call('/api/transactions', { items: [payment] }),
+    ]);
+    const [saved] = requests[0].saved;
+    assert.equal(requests[1].saved[0].id, saved.id);
+    let current = await state();
+    assert.equal(current.transactions.length, 1);
+    assert.deepEqual([saved.recurringId, saved.recurringDueDate, saved.amount, saved.source], [claro.id, due, 53900, 'recurrente']);
+    assert.equal(current.accounts.find((a) => a.id === account.id).balance, 246100);
+    assert.equal(current.recurring.find((r) => r.id === claro.id).nextDate, '2024-02-29');
+    const path = '/api/transactions/' + saved.id;
+    const { undoToken } = await app.call(path, undefined, 'DELETE');
+    assert.equal((await state()).recurring.find((r) => r.id === claro.id).nextDate, due);
+    assert.equal((await state()).accounts.find((a) => a.id === account.id).balance, 300000);
+    await app.call(path + '/restore', { undoToken });
+    assert.equal((await state()).recurring.find((r) => r.id === claro.id).nextDate, '2024-02-29');
+
+    const phrase = 'Ayer, pagué el plan de Claro por 50 mil';
+    const { draft } = await app.call('/api/ask', { question: phrase });
+    assert.deepEqual(draft.ops.map((op) => [op.kind, op.recurringId, op.amount]), [['recurringPayment', claro.id, 50000]]);
+    assert.ok(draft.ops[0].date < payment.date);
+    assert.equal((await state()).transactions.length, 1);
+    await app.call('/api/ask/proposals/' + draft.id + '/confirm', {});
+    current = await state();
+    assert.deepEqual(current.transactions.map((t) => t.amount), [53900, 50000]);
+    assert.equal(current.recurring.find((r) => r.id === claro.id).amount, 53900);
+    assert.equal(current.recurring.find((r) => r.id === claro.id).nextDate, '2024-03-31');
+
+    const future = await app.call('/api/recurring', { description: 'Spotify', amount: 10000, frequency: 'monthly', nextDate: '2099-01-05' });
+    await assert.rejects(parse('Pagué Spotify'), /409.*2099-01-05/);
+    await app.call('/api/recurring/' + future.id, { active: false }, 'PUT');
+    await assert.rejects(parse('Pagué Spotify'), /409.*pausa/);
+    for (const description of ['Internet Casa', 'Internet Oficina']) {
+      await app.call('/api/recurring', { description, amount: 15000, frequency: 'monthly', nextDate: due });
+    }
+    await assert.rejects(parse('Pagué el internet'), /409.*Internet Casa.*Internet Oficina/);
+    const generic = (await parse('Pagué 30 mil por un cable de Claro')).items[0];
+    assert.equal(generic.amount, 30000);
+    assert.equal(generic.recurringId, undefined);
+  } finally {
+    if (app) await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('CSV, recurrentes, guardado y restauración en un destino vacío', { timeout: 20000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'finanzas-test-'));
   const source = join(root, 'source');
@@ -249,6 +311,30 @@ test('CSV, recurrentes, guardado y restauración en un destino vacío', { timeou
     assert.equal((await app.call('/api/import', await app.call('/api/export.csv'))).duplicates, 2);
     const monthly = await app.call('/api/recurring', { amount: 1000, description: 'Pago mensual', frequency: 'monthly', nextDate: '2024-01-31' });
     const yearly = await app.call('/api/recurring', { amount: 1000, description: 'Pago anual', frequency: 'yearly', nextDate: '2020-02-29' });
+    const todayInBogota = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
+    const current = await app.call('/api/recurring', { amount: 1000, description: 'Pago de hoy', frequency: 'monthly', nextDate: todayInBogota });
+    const state = () => app.call('/api/state');
+    const pay = (rule, dueDate, date = dueDate) => app.call(`/api/recurring/${rule.id}/payments`, { dueDate, date });
+    assert.equal((await state()).transactions.filter((t) => t.recurringId).length, 0);
+    const marked = await pay(current, todayInBogota);
+    assert.ok(marked.rule.nextDate > todayInBogota);
+    await assert.rejects(pay(current, marked.rule.nextDate, todayInBogota), /409.*fecha programada/);
+    assert.equal((await state()).transactions.filter((t) => t.recurringId === current.id).length, 1);
+    const monthlyPath = '/api/recurring/' + monthly.id;
+    await app.call(monthlyPath, { active: false }, 'PUT');
+    await assert.rejects(pay(monthly, monthly.nextDate), /409.*Reanuda/);
+    await app.call(monthlyPath, { active: true, amount: 2000 }, 'PUT');
+    assert.equal((await state()).transactions.filter((t) => t.recurringId === monthly.id).length, 0);
+    const simultaneous = await Promise.all([pay(monthly, monthly.nextDate), pay(monthly, monthly.nextDate)]);
+    assert.equal(simultaneous[0].transaction.id, simultaneous[1].transaction.id);
+    assert.equal(simultaneous[0].transaction.amount, 2000);
+    assert.equal(simultaneous[0].rule.nextDate, '2024-02-29');
+    await assert.rejects(app.call(monthlyPath, { description: 'Edición vieja', expectedNextDate: monthly.nextDate }, 'PUT'), /409/);
+    for (const date of ['2024-02-29', '2024-03-31', '2024-04-30']) await pay(monthly, date);
+    for (const date of ['2020-02-29', '2021-02-28', '2022-02-28', '2023-02-28', '2024-02-29']) await pay(yearly, date);
+    await app.call('/api/recurring/' + yearly.id, undefined, 'DELETE');
+    assert.equal((await state()).recurring.some((rule) => rule.id === yearly.id), false);
+    assert.equal((await state()).transactions.filter((t) => t.recurringId === yearly.id).length, 5);
     await app.call('/api/budgets', { Transporte: 250000 }, 'PUT');
     await app.call('/api/lists', { name: 'Paseo', members: ['Ana', 'Luis'] });
     const backup = await app.call('/api/backup.json');
@@ -808,6 +894,8 @@ test('validaciones estrictas de montos, JSON, URLs, cuentas, listas, recurrentes
     // POST /api/recurring respeta accountId: null explícito
     const rec = await app.call('/api/recurring', { amount: 15000, description: 'Sin cuenta', frequency: 'monthly', accountId: null });
     assert.equal(rec.accountId, null);
+    assert.equal((await app.call('/api/state')).transactions.some((t) => t.recurringId === rec.id), false);
+    await app.call('/api/recurring/' + rec.id + '/payments', { dueDate: rec.nextDate });
     const stateBeforeCurrency = await app.call('/api/state');
     assert.equal(stateBeforeCurrency.transactions.find((t) => t.recurringId === rec.id).accountId, null);
 

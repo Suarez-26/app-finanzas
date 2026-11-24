@@ -26,7 +26,7 @@ import { creditStatus, debtAtCut } from './lib/credit.js';
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 try { process.loadEnvFile(path.join(ROOT, '.env')); } catch { /* .env es opcional */ }
 
-const { parseText, categorize, isoDate, norm, EXPENSE_CATEGORIES, INCOME_CATEGORIES } = await import('./lib/parser.js');
+const { parseText, parseRecurringPayment, categorize, isoDate, norm, EXPENSE_CATEGORIES, INCOME_CATEGORIES } = await import('./lib/parser.js');
 const { parseWithAI, askAI, aiProviderName, summarizeChat, MAX_MEMORY_ITEMS, validMemory } = await import('./lib/ai.js');
 const { stageOperations } = await import('./lib/assistant-ops.js');
 
@@ -170,7 +170,8 @@ function hydrate(saved) {
     settings.defaultAccountId = accounts.find((a) => a.id === 'efectivo' && a.type !== 'credito')?.id
       || accounts.find((a) => a.type !== 'credito')?.id || null;
   }
-  return { ...initial, ...saved, settings, accounts, transfers, plans: Array.isArray(saved.plans) ? saved.plans : [],
+  const recurring = saved.recurring.map((rule) => normalizeRecurringSchedule(rule, saved.transactions));
+  return { ...initial, ...saved, settings, accounts, transfers, recurring, plans: Array.isArray(saved.plans) ? saved.plans : [],
     assistant: normalizeAssistant(saved.assistant) };
 }
 
@@ -587,10 +588,18 @@ async function addTransactions(items, source) {
     accounts: structuredClone(db.accounts),
     transfers: structuredClone(db.transfers),
     transactions: structuredClone(db.transactions),
+    recurring: structuredClone(db.recurring),
   };
   try {
     const built = [];
     for (const it of items) {
+      if (it?.recurringId) {
+        const { transaction } = await recordRecurringPayment(it.recurringId, {
+          dueDate: it.recurringDueDate, date: it.date, amount: it.amount, currency: it.currency,
+        });
+        built.push(transaction);
+        continue;
+      }
       if (it?.type === 'transfer') { built.push(await createTransfer(it, source)); continue; }
       const tx = await buildTx(it, source);
       db.transactions.push(tx);
@@ -603,6 +612,7 @@ async function addTransactions(items, source) {
     db.accounts = snap.accounts;
     db.transfers = snap.transfers;
     db.transactions = snap.transactions;
+    db.recurring = snap.recurring;
     throw e;
   }
 }
@@ -617,34 +627,59 @@ function advance(date, frequency, anchor = date) {
   return isoDate(new Date(targetYear, targetMonth, Math.min(Number(anchor.slice(8)), last)));
 }
 
-/** Genera los movimientos recurrentes vencidos hasta hoy. */
-async function runRecurring(rules = db.recurring) {
-  const today = isoDate(new Date());
-  let created = 0;
-  for (const r of rules) {
-    // Older records did not store their original day; recover it from the first occurrence.
-    if (!r.anchorDate) {
-      r.anchorDate = db.transactions.filter((t) => t.recurringId === r.id && validDate(t.date))
-        .reduce((first, t) => t.date < first ? t.date : first, r.nextDate);
-      if (r.frequency === 'monthly' || r.frequency === 'yearly') {
-        const [y, nextMonth] = r.nextDate.split('-').map(Number);
-        const m = r.frequency === 'yearly' ? Number(r.anchorDate.slice(5, 7)) : nextMonth;
-        r.nextDate = isoDate(new Date(y, m - 1, Math.min(Number(r.anchorDate.slice(8)), new Date(y, m, 0).getDate())));
-      }
-      save();
-    }
-    let guard = 0;
-    while (r.active && r.nextDate <= today && guard++ < 400) {
-      const tx = await buildTx({ ...r, date: r.nextDate }, 'recurrente');
-      tx.recurringId = r.id;
-      db.transactions.push(tx);
-      applyTxAccount(tx, 1);
-      r.nextDate = advance(r.nextDate, r.frequency, r.anchorDate);
-      created++;
-    }
+function normalizeRecurringSchedule(rule, transactions) {
+  if (rule.anchorDate || !validDate(rule.nextDate)) return rule;
+  const anchorDate = transactions.reduce((first, t) => t.recurringId === rule.id && validDate(t.date) && t.date < first ? t.date : first, rule.nextDate);
+  if (rule.frequency !== 'monthly' && rule.frequency !== 'yearly') return { ...rule, anchorDate };
+  const [year, nextMonth] = rule.nextDate.split('-').map(Number);
+  const month = rule.frequency === 'yearly' ? Number(anchorDate.slice(5, 7)) : nextMonth;
+  const day = Math.min(Number(anchorDate.slice(8)), new Date(year, month, 0).getDate());
+  return { ...rule, anchorDate, nextDate: isoDate(new Date(year, month - 1, day)) };
+}
+
+async function buildRecurring(input, previous) {
+  const fields = { ...previous, ...input };
+  if (!['daily', 'weekly', 'monthly', 'yearly'].includes(fields.frequency)) throw httpError(400, 'Elige cada cuánto se repite: diario, semanal, mensual o anual.');
+  const nextDate = fields.nextDate ?? isoDate(new Date());
+  if (!validDate(nextDate)) throw httpError(400, 'Elige una próxima fecha válida.');
+  if (fields.accountId && !db.accounts.some((a) => a.id === fields.accountId)) throw httpError(400, 'Elige una cuenta disponible.');
+  if (!Object.hasOwn(FALLBACK_RATES, String(fields.currency || db.settings.baseCurrency).toUpperCase())) throw httpError(400, 'Elige una moneda disponible.');
+  if (previous && nextDate !== previous.nextDate && db.transactions.some((t) => t.recurringId === previous.id && (t.recurringDueDate || t.date) === nextDate)) {
+    throw httpError(409, 'Ya hay un movimiento para esa fecha programada.');
   }
-  if (created) save();
-  return created;
+  const tx = await buildTx({ ...fields, date: undefined });
+  const sameSchedule = previous && nextDate === previous.nextDate && fields.frequency === previous.frequency;
+  return {
+    id: previous?.id ?? uid(), type: tx.type, amount: tx.amount, currency: tx.currency, description: tx.description,
+    category: tx.category, tags: tx.tags, accountId: tx.accountId, frequency: fields.frequency, nextDate,
+    anchorDate: sameSchedule ? previous.anchorDate : nextDate, active: typeof input.active === 'boolean' ? input.active : previous?.active ?? true,
+  };
+}
+
+async function markRecurringPaid(rule, { dueDate, date = isoDate(new Date()), amount = rule.amount, currency = rule.currency }) {
+  if (!validDate(dueDate)) throw httpError(400, 'Indica la fecha programada.');
+  const previous = db.transactions.find((t) => t.recurringId === rule.id && (t.recurringDueDate || t.date) === dueDate);
+  if (previous) return { rule, transaction: previous };
+  if (!rule.active) throw httpError(409, 'Reanuda el recurrente antes de registrarlo.');
+  if (dueDate !== rule.nextDate) throw httpError(409, 'Cambió la próxima fecha. Actualiza el recurrente antes de registrar el pago.');
+  const today = isoDate(new Date());
+  if (dueDate > today) throw httpError(409, 'Puedes registrar el pago a partir de la fecha programada.');
+  if (!validDate(date) || date > today) throw httpError(400, 'Elige una fecha de pago válida, hasta hoy.');
+  if (!Object.hasOwn(FALLBACK_RATES, currency)) throw httpError(400, 'Elige una moneda disponible.');
+  const tx = await buildTx({ ...rule, amount, currency, date }, 'recurrente');
+  tx.recurringId = rule.id;
+  tx.recurringDueDate = dueDate;
+  db.transactions.push(tx);
+  applyTxAccount(tx, 1);
+  rule.nextDate = advance(dueDate, rule.frequency, rule.anchorDate || dueDate);
+  save();
+  return { rule, transaction: tx };
+}
+
+function recordRecurringPayment(id, payment) {
+  const rule = db.recurring.find((r) => r.id === id);
+  if (!rule) throw httpError(404, 'Ese recurrente ya no existe.');
+  return markRecurringPaid(rule, payment);
 }
 
 const chatDrafts = createChatDraftStore({ ttlMs: 15 * 60 * 1000, maxEntries: 100 });
@@ -676,18 +711,15 @@ function setLimit(category, amount, period) {
   if (period === 'month') delete db.budgets[category];
 }
 
-/** Recurrente nuevo con su primer registro si empieza hoy (igual que la hoja de recurrentes). */
-async function addRecurringRule(id, item) {
+/** Guarda la programación de un recurrente propuesto en el chat. */
+function addRecurringRule(id, item) {
   if (db.recurring.some((r) => r.id === id)) return;
-  const today = isoDate(new Date());
-  if (item.date < today) throw httpError(409, 'Cambió el día de registro. Pide una propuesta nueva.');
   const rule = {
-    id, description: item.description, amount: item.amount, currency: item.currency, category: item.category,
+    id, description: item.description, amount: item.amount, currency: item.currency, category: item.category || categorize(item.description, item.type || 'expense'),
     type: item.type || 'expense', tags: [], frequency: item.frequency, nextDate: item.date, anchorDate: item.date, active: true,
     accountId: item.accountId ?? null,
   };
   db.recurring.push(rule);
-  await runRecurring([rule]);
 }
 
 /**
@@ -701,7 +733,12 @@ async function applyOperations(draft, id) {
     for (const [index, op] of draft.ops.entries()) {
       const opId = id.slice(0, 30) + String(index).padStart(2, '0');
       try {
-        if (op.kind === 'expense' || op.kind === 'income') {
+        if (op.kind === 'recurringPayment') {
+          const { transaction } = await recordRecurringPayment(op.recurringId, {
+            dueDate: op.recurringDueDate, date: op.date, amount: op.amount, currency: op.currency,
+          });
+          op.id = transaction.id;
+        } else if (op.kind === 'expense' || op.kind === 'income') {
           const tx = await buildTx({ type: op.kind, amount: op.amount, currency: op.currency, description: op.description,
             category: op.category || undefined, date: op.date, accountId: op.accountId, installments: op.installments }, 'chat');
           tx.id = opId;
@@ -714,7 +751,7 @@ async function applyOperations(draft, id) {
           await createTransfer({ fromAccountId: op.fromAccountId, toAccountId: op.toAccountId, amount: op.amount, currency: op.currency,
             date: op.date, creditAction: 'payment' }, 'chat');
         } else if (op.kind === 'recurring') {
-          await addRecurringRule(opId, op);
+          addRecurringRule(opId, op);
         } else if (op.kind === 'limit') {
           const current = monthlyLimit(op.category, op.period)?.amount ?? (op.period === 'month' ? db.budgets[op.category] ?? null : null);
           if (current !== op.previous && current !== op.amount) throw httpError(409, `Cambió el límite de ${op.category}. Pide una propuesta nueva.`);
@@ -918,17 +955,7 @@ async function decideChatDraft(id, decision, choices, amounts) {
       } else if (draft.action === 'operations') {
         await applyOperations(draft, id);
       } else if (draft.action === 'recurring') {
-        if (db.recurring.some(r => r.id === id)) return;
-        const item = draft.items[0];
-        const today = isoDate(new Date());
-        if (item.date < today || item.recordToday !== (item.date === today)) throw httpError(409, 'Cambió el día de registro. Pide una propuesta nueva.');
-        const rule = {
-          id, description: item.description, amount: item.amount, currency: item.currency, category: item.category,
-          type: 'expense', tags: [], frequency: item.frequency, nextDate: item.date, anchorDate: item.date, active: true,
-          accountId: item.accountId ?? null,
-        };
-        db.recurring.push(rule);
-        await runRecurring([rule]);
+        addRecurringRule(id, draft.items[0]);
       } else {
         for (const [index, item] of draft.items.entries()) {
           const txId = id + String(index);
@@ -1107,6 +1134,12 @@ function removeTransaction(id) {
   if (db.transactions.some((tx) => tx.refundOf === id)) throw httpError(409, 'Para eliminar la compra, elimina primero sus devoluciones vinculadas');
   const [old] = db.transactions.splice(i, 1);
   applyTxAccount(old, -1);
+  if (old.recurringDueDate) {
+    const rule = db.recurring.find((r) => r.id === old.recurringId);
+    if (rule && rule.nextDate === advance(old.recurringDueDate, rule.frequency, rule.anchorDate || old.recurringDueDate)) {
+      rule.nextDate = old.recurringDueDate;
+    }
+  }
   return old;
 }
 
@@ -1138,7 +1171,7 @@ async function api(req, res, url) {
   const M = req.method;
   let m;
 
-  if (p === '/api/state' && M === 'GET') { await runRecurring(); return send(res, 200, publicState()); }
+  if (p === '/api/state' && M === 'GET') return send(res, 200, publicState());
   if (p === '/api/settings/token' && M === 'GET') return send(res, 200, { token: db.settings.token });
 
   // Conversación del asistente: se conserva al recargar y se puede empezar de nuevo sin perder la memoria
@@ -1303,6 +1336,15 @@ async function api(req, res, url) {
       }
       applyTransferBalances(record, 1);
     } else {
+      if (record.recurringDueDate) {
+        if (db.transactions.some((t) => t.recurringId === record.recurringId && (t.recurringDueDate || t.date) === record.recurringDueDate)) {
+          throw httpError(409, 'Ese pago recurrente ya volvió a registrarse.');
+        }
+        const rule = db.recurring.find((r) => r.id === record.recurringId);
+        if (rule?.nextDate === record.recurringDueDate) {
+          rule.nextDate = advance(record.recurringDueDate, rule.frequency, rule.anchorDate || record.recurringDueDate);
+        }
+      }
       // Si el extracto ya volvió a crear su cargo, restaurar el anterior lo cobraría dos veces
       if (record.statementCharge && db.transactions.some((t) => t.accountId === record.accountId && t.statementCharge === record.statementCharge)) {
         throw httpError(409, 'El extracto ya tiene su cargo de intereses. Edita el extracto para cambiarlo.');
@@ -1433,21 +1475,28 @@ async function api(req, res, url) {
   }
 
   if (p === '/api/recurring' && M === 'POST') {
-    const b = await readJson(req);
-    const base = await buildTx(b);
-    if (!['daily', 'weekly', 'monthly', 'yearly'].includes(b.frequency)) throw httpError(400, 'Elige cada cuánto se repite: diario, semanal, mensual o anual.');
-    if (b.nextDate && !validDate(b.nextDate)) throw httpError(400, 'Elige una fecha de inicio válida.');
-    const start = b.nextDate || isoDate(new Date());
-    const r = { id: uid(), type: base.type, amount: base.amount, currency: base.currency, description: base.description, category: base.category, tags: base.tags, accountId: base.accountId, frequency: b.frequency, nextDate: start, anchorDate: start, active: true };
+    const r = await buildRecurring(await readJson(req));
     db.recurring.push(r);
     save();
-    await runRecurring();
     return send(res, 201, r);
   }
-  if ((m = p.match(/^\/api\/recurring\/(\w+)$/))) {
+  if ((m = p.match(/^\/api\/recurring\/(\w+)(\/payments)?$/))) {
     const i = db.recurring.findIndex((r) => r.id === m[1]);
     if (i < 0) throw httpError(404, 'Ese recurrente ya no existe. Recarga Bolsillo para ver la lista al día.');
-    if (M === 'PUT') { const b = await readJson(req); if (typeof b.active === 'boolean') db.recurring[i].active = b.active; save(); return send(res, 200, db.recurring[i]); }
+    if (m[2]) {
+      if (M === 'POST') return send(res, 200, await markRecurringPaid(db.recurring[i], await readJson(req)));
+      throw httpError(405, 'Método no permitido');
+    }
+    if (M === 'PUT') {
+      const body = await readJson(req);
+      if (Object.hasOwn(body, 'expectedNextDate') && body.expectedNextDate !== db.recurring[i].nextDate) {
+        throw httpError(409, 'Cambió la próxima fecha. Abre de nuevo el recurrente para editarlo.');
+      }
+      if (Object.keys(body).length === 1 && typeof body.active === 'boolean') db.recurring[i].active = body.active;
+      else db.recurring[i] = await buildRecurring(body, db.recurring[i]);
+      save();
+      return send(res, 200, db.recurring[i]);
+    }
     if (M === 'DELETE') { db.recurring.splice(i, 1); save(); return send(res, 200, { ok: true }); }
   }
 
@@ -1663,12 +1712,8 @@ async function sessionRoute(req, res, pathname, clientIp) {
 }
 
 function needsRatesPrewarm(pathname) {
-  if (pathname === '/api/state') {
-    const today = isoDate(new Date());
-    return db.recurring.some((r) => r.active && r.nextDate <= today);
-  }
   return ['/api/accounts', '/api/credit-cards', '/api/transactions', '/api/transfers', '/api/settings', '/api/import', '/api/import/preview', '/api/recurring', '/api/demo'].includes(pathname)
-    || /^\/api\/(?:transactions|transfers)\//.test(pathname);
+    || /^\/api\/(?:transactions|transfers)\//.test(pathname) || /^\/api\/recurring\/\w+\/payments$/.test(pathname);
 }
 
 const server = http.createServer({ requestTimeout: 30000 }, async (req, res) => {
@@ -1731,7 +1776,11 @@ const server = http.createServer({ requestTimeout: 30000 }, async (req, res) => 
         const { text } = await readJson(req);
         if (!String(text || '').trim()) throw httpError(400, 'Escribe o dicta un movimiento');
         const snapshot = await operation(() => structuredClone(db));
-        const out = await parseWithAI(String(text).slice(0, 4000), {
+        const input = String(text).slice(0, 4000);
+        const recurring = parseRecurringPayment(input, { recurring: snapshot.recurring });
+        if (recurring?.error) throw httpError(409, recurring.error);
+        if (recurring?.item) return send(res, 200, { items: [recurring.item], engine: 'local' });
+        const out = await parseWithAI(input, {
           baseCurrency: snapshot.settings.baseCurrency, accounts: snapshot.accounts, categories: allCategories(snapshot),
         });
         out.items = out.items.map((i) => {
@@ -1805,9 +1854,24 @@ const server = http.createServer({ requestTimeout: 30000 }, async (req, res) => 
         };
         try {
           if (res.destroyed) return;
-          result = await askAI(question, snapshot, money, today, history, {
-            proposals: true, signal: controller.signal, categories, propose, summary: stored.summary, onEvent: emit,
-          });
+          const recurring = parseRecurringPayment(question, { recurring: snapshot.recurring, today });
+          if (recurring?.error) result = { answer: recurring.error, engine: 'local' };
+          else if (recurring?.item) {
+            const item = recurring.item;
+            const account = snapshot.accounts.find((a) => a.id === item.accountId);
+            staged = chatDrafts.store({
+              action: 'operations', baseCurrency: snapshot.settings.baseCurrency, ops: [{
+                ...item, kind: 'recurringPayment', title: 'Marcar como pagado · ' + item.description,
+                detail: [money(item.amount, item.currency), account?.name || 'Sin cuenta', item.date].join(' · '),
+              }],
+            });
+            result = staged ? { answer: 'Revisa el pago del recurrente antes de confirmar.', engine: 'local', draft: staged }
+              : { answer: 'Hay demasiadas propuestas pendientes. Confirma o descarta alguna antes.', engine: 'local' };
+          } else {
+            result = await askAI(question, snapshot, money, today, history, {
+              proposals: true, signal: controller.signal, categories, propose, summary: stored.summary, onEvent: emit,
+            });
+          }
         } catch (error) {
           if (controller.signal.aborted) return;
           if (!stream) throw error;
@@ -1890,7 +1954,6 @@ const server = http.createServer({ requestTimeout: 30000 }, async (req, res) => 
   }
 });
 
-setInterval(() => operation(runRecurring).catch((e) => console.error('[recurrentes]', e.message)), 3600e3).unref();
 
 server.listen(PORT, HOST, () => {
   console.log(`App de finanzas en http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
