@@ -640,10 +640,10 @@ body:has(.dialog[open]) .toasts, .dialog .toasts { bottom: calc(16px + env(safe-
 .movement-toolbar .movement-search { border-color: transparent; border-radius: var(--r-pill); background: var(--surface-2); min-height: 48px; padding-inline: 18px; }
 .movement-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .movement-types { border-radius: var(--r-pill); min-width: 0; max-width: 100%; }
-.movement-types button { border-radius: var(--r-pill); padding-inline: 13px; min-width: 0; }
+.movement-types button { border-radius: var(--r-pill); padding-inline: 13px; min-width: 0; white-space: nowrap; }
 .movement-filter { padding-inline: 13px; border: 0; border-radius: var(--r-pill); background: var(--surface-2); flex: none; }
 .movement-filter.is-active { color: var(--accent-text); background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
-@media (max-width: 440px) { .movement-types { flex: 1 1 220px; } .movement-types button { flex: 1 1 0; padding-inline: 10px; font-size: 13px; } }
+@media (max-width: 440px) { .movement-types { flex: 1 1 auto; } .movement-types button { flex: 1 1 auto; padding-inline: 11px; font-size: 13px; } }
 @media (max-width: 350px) { .movement-filter .label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); } }
 .active-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 12px; }
 .active-filters .chip { min-height: 34px; padding: 5px 12px; font-size: 13px; background: var(--accent-soft); border-color: transparent; color: var(--accent-text); }
@@ -1128,4 +1128,256 @@ code { padding: 2px 6px; overflow-wrap: anywhere; }
   .sk { animation: none; }
   .dialog { transition: opacity 120ms linear, display 120ms allow-discrete, overlay 120ms allow-discrete !important; }
   .dialog:not([open]) { translate: none; }
+}
+
+/* ---------- Rediseño Funcional y Visual: Navegación, Master-Detail, Tarjetas y Resumen ---------- */
+
+/* Acciones rápidas en barra lateral de escritorio */
+.nav-quick {
+  margin-top: auto;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 8px;
+}
+.nav button.nav-cta {
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+  justify-content: space-between;
+  box-shadow: 0 6px 16px -8px rgb(37 99 235 / 0.6);
+}
+.nav button.nav-cta:hover {
+  background: var(--accent-strong);
+  color: var(--on-accent);
+}
+.nav button.nav-ai {
+  background: var(--surface-2);
+  color: var(--text);
+  font-weight: 600;
+}
+.nav button.nav-ai:hover {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.kbd-hint {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-family: var(--body);
+  font-size: 11px;
+  font-weight: 600;
+  background: rgb(255 255 255 / 0.18);
+  color: inherit;
+  letter-spacing: 0.02em;
+}
+@media (max-width: 860px) {
+  .nav-quick { display: none; }
+}
+
+/* Drawer contextual del Asistente IA */
+.dialog.assistant-drawer {
+  padding: 0;
+  overflow: hidden;
+  background: var(--page);
+}
+.assistant-drawer-panel {
+  display: flex;
+  flex-direction: column;
+  height: min(86dvh, 760px);
+  max-height: 86dvh;
+  padding: 14px 18px calc(14px + env(safe-area-inset-bottom));
+}
+.assistant-drawer-panel .chat {
+  max-height: none;
+  flex: 1;
+}
+.assistant-drawer-panel .chat-pill {
+  position: static;
+  margin-top: 10px;
+}
+@media (min-width: 861px) {
+  .dialog.assistant-drawer {
+    inset: 12px 12px 12px auto;
+    margin: 0;
+    width: min(440px, calc(100vw - 24px));
+    height: calc(100dvh - 24px);
+    max-height: calc(100dvh - 24px);
+    border-radius: var(--r-card);
+    border: 1px solid var(--line);
+  }
+  .dialog.assistant-drawer:not([open]) {
+    translate: 24px 0;
+  }
+  .assistant-drawer-panel {
+    height: 100%;
+    max-height: none;
+    padding: 18px 20px;
+  }
+}
+
+/* Layout Master-Detail en Movimientos para Escritorio */
+.movements-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 22px;
+  align-items: start;
+}
+.movements-aside {
+  display: none;
+}
+.tx.is-selected {
+  background: var(--accent-soft);
+  box-shadow: inset 3.5px 0 0 var(--accent);
+}
+.tx.is-selected:hover {
+  background: color-mix(in srgb, var(--accent-soft) 85%, var(--surface-2));
+}
+.movement-search {
+  position: relative;
+}
+.search-clear {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--surface-3);
+  color: var(--muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.search-clear[hidden] {
+  display: none;
+}
+.search-clear:hover {
+  color: var(--text);
+  background: var(--line);
+}
+.search-clear .i {
+  width: 15px;
+  height: 15px;
+}
+.tx-load-more {
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+@media (min-width: 980px) {
+  .movements-layout {
+    grid-template-columns: minmax(0, 1.3fr) minmax(350px, 0.9fr);
+  }
+  .movements-aside {
+    display: block;
+    position: sticky;
+    top: 24px;
+  }
+  .movements-aside .detail-wrap {
+    max-width: none;
+  }
+  .movements-aside .detail-head {
+    margin-bottom: 12px;
+  }
+}
+
+/* Resumen: Selector interactivo de período y KPIs */
+.summary-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 18px;
+  padding: 10px 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  box-shadow: var(--shadow-card);
+}
+.summary-period-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.summary-period-nav strong {
+  min-width: 148px;
+  text-align: center;
+  font: 700 15.5px/1.2 var(--display);
+}
+.summary-period-nav strong::first-letter {
+  text-transform: uppercase;
+}
+.summary-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 14px;
+  margin-bottom: 18px;
+}
+.kpi-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  padding: 16px 18px;
+  display: grid;
+  gap: 4px;
+  box-shadow: var(--shadow-card);
+}
+.kpi-card .kpi-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 500;
+}
+.kpi-card .kpi-label .i {
+  width: 16px;
+  height: 16px;
+}
+.kpi-card .kpi-value {
+  font: 700 clamp(20px, 3vw, 26px)/1.15 var(--display);
+  letter-spacing: -0.02em;
+}
+.kpi-card .kpi-sub {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+/* Vista dedicada de Tarjeta de Crédito con Pestañas */
+.credit-page-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+.credit-page-side {
+  display: grid;
+  gap: 14px;
+}
+.credit-page-main {
+  display: grid;
+  gap: 16px;
+}
+.credit-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.credit-toolbar .btn {
+  flex: 1 1 auto;
+}
+@media (min-width: 960px) {
+  .credit-page-grid {
+    grid-template-columns: minmax(340px, 0.9fr) minmax(0, 1.2fr);
+  }
+  .credit-page-side {
+    position: sticky;
+    top: 24px;
+  }
 }

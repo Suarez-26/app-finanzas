@@ -39,6 +39,7 @@ const params = new URLSearchParams(location.search);
 const sharedCode = params.get('lista');
 
 let S = null; // estado del servidor
+const desktopSplit = matchMedia('(min-width: 980px)');
 const ui = {
   view: 'inicio',
   prevView: 'inicio',
@@ -46,6 +47,13 @@ const ui = {
   txDetailId: null,
   recurringDetailId: null,
   trDetailId: null,
+  creditCardId: null,
+  creditTab: 'corte',
+  inlineSelectedId: null,
+  inlineSelectedKind: 'tx',
+  txLimit: 80,
+  summaryMonth: '',
+  summaryMode: 'month',
   hideDetailAmount: false,
   hideSummaryAmounts: false,
   preview: null,
@@ -353,14 +361,15 @@ function txRow(t, { withDate = false } = {}) {
     ...t.tags.map((g) => `<span class="chip">#${esc(g)}</span>`)].join('');
   const foreign = t.currency !== base() ? `<span class="tx-sub num">${safeMoney(t.amount, t.currency)}</span>` : '';
   const income = t.type === 'income' || Boolean(t.refundOf);
-  return `<button class="tx" data-action="detail" data-id="${esc(t.id)}" ${withDate ? '' : 'data-swipe="tx"'}>
+  const selected = !withDate && ui.view === 'movimientos' && desktopSplit.matches && ui.inlineSelectedKind === 'tx' && ui.inlineSelectedId === t.id;
+  return `<button class="tx${selected ? ' is-selected' : ''}" data-action="detail" data-id="${esc(t.id)}" ${withDate ? '' : 'data-swipe="tx"'}>
     ${catIcon(t.category, '', t.type)}
     <span class="grow"><span class="title">${esc(t.description)}</span><span class="meta">${meta}${chips ? `<span class="chips-inline">${chips}</span>` : ''}</span></span>
     <span class="tx-amounts"><span class="amount num ${income ? 'pos' : 'out'}">${income ? '+' : '−'} ${money(Math.abs(t.amountBase))}</span>${foreign}</span>
   </button>`;
 }
 
-function viewTxDetail(t) {
+function viewTxDetail(t, { inline = false } = {}) {
   const [catColor, catPath] = categoryLook(t.category, t.type);
   const acc = accountById(t.accountId);
   const isIncome = t.type === 'income';
@@ -375,8 +384,8 @@ function viewTxDetail(t) {
   return `<div class="detail-wrap">
     <header class="detail-head">
       <div class="detail-head-l">
-        <button type="button" class="btn circle-btn" data-action="detail-back" aria-label="Volver">${ico('back')}</button>
-        <h1>Detalle</h1>
+        ${inline ? '' : `<button type="button" class="btn circle-btn" data-action="detail-back" aria-label="Volver">${ico('back')}</button>`}
+        <h1>${inline ? 'Detalle del movimiento' : 'Detalle'}</h1>
       </div>
       <div class="detail-head-r">
         <button type="button" class="btn circle-btn" data-action="detail-hide" aria-label="${ui.hideDetailAmount ? 'Mostrar monto' : 'Ocultar monto'}" aria-pressed="${ui.hideDetailAmount}">${ico(ui.hideDetailAmount ? 'eyeOff' : 'eye')}</button>
@@ -771,27 +780,86 @@ function upcomingChargesCard() {
     '<button class="btn ghost small" data-action="go" data-view="plan" data-tab="recurrentes">Ver todos</button>');
 }
 
+function summaryRange() {
+  const current = today().slice(0, 7);
+  const month = ui.summaryMonth || current;
+  const mode = ui.summaryMode || 'month';
+  if (mode === 'year') {
+    const year = month.slice(0, 4);
+    return { mode, month, label: `Año ${year}`, match: (date) => date.startsWith(year + '-') };
+  }
+  if (mode === '3m') {
+    const start = shiftMonth(month, -2);
+    return {
+      mode,
+      month,
+      label: `${monthLabel(start)} – ${monthLabel(month)}`,
+      match: (date) => date.slice(0, 7) >= start && date.slice(0, 7) <= month,
+    };
+  }
+  return { mode: 'month', month, label: monthLabel(month), match: (date) => date.startsWith(month) };
+}
+
 function viewResumen() {
-  const month = today().slice(0, 7);
+  const range = summaryRange();
+  const currentMonth = today().slice(0, 7);
   const w = new Set(S.settings.widgets);
+  const periodTx = S.transactions.filter((t) => range.match(t.date));
+  const expenses = periodTx.filter((t) => t.type === 'expense');
+  const incomes = periodTx.filter((t) => t.type === 'income');
+  const totalInc = sum(incomes);
+  const totalExp = sum(expenses);
+  const net = totalInc - totalExp;
+  const savePct = totalInc > 0 ? Math.round((net / totalInc) * 100) : null;
   const cards = [];
   if (w.has('presupuestos')) {
     const budgets = plansForToday().filter((plan) => plan.kind === 'limit' && !plan.complete && plan.range.start <= today());
-    cards.push(widgetBox('Presupuestos',
+    cards.push(widgetBox('Presupuestos vigentes',
       budgets.length ? budgets.map((plan) => meter(plan.category, plan.used, plan.amount)).join('') : `<p class="empty">${T.empty.budgets}</p>`,
       `<button class="btn ghost small" data-action="go" data-view="plan" data-tab="active">${budgets.length ? 'Ver planes' : 'Crear límite'}</button>`));
   }
   if (w.has('categorias')) {
-    const expenses = S.transactions.filter(t => t.type === 'expense' && t.date.startsWith(month));
-    cards.push(widgetBox('Gastos por categoría', categoryBars(expenses)));
+    cards.push(widgetBox(`Gastos por categoría · ${range.label}`, categoryBars(expenses)));
   }
   if (w.has('tendencia')) cards.push(widgetBox('Ingresos y gastos, últimos 6 meses', trendChart()));
   cards.push(upcomingChargesCard());
   if (S.lists.length) cards.push(widgetBox('Listas compartidas', S.lists.slice(0, 3).map(listRow).join(''),
     '<button class="btn ghost small" data-action="go" data-view="listas">Ver todas</button>'));
   const hidden = ui.hideSummaryAmounts;
-  const eye = `<button class="btn icon circle-btn" data-action="summary-privacy" aria-label="${hidden ? 'Mostrar' : 'Ocultar'} montos" aria-pressed="${hidden}">${ico(hidden ? 'eyeOff' : 'eye')}</button>`;
-  return `${head('Resumen', { sub: monthLabel(month), extra: eye })}
+  const actionsHtml = `<button type="button" class="btn icon circle-btn" data-action="assistant-open" aria-label="Preguntar al Asistente">${ico('bot')}</button>
+    <button class="btn icon circle-btn" data-action="summary-privacy" aria-label="${hidden ? 'Mostrar' : 'Ocultar'} montos" aria-pressed="${hidden}">${ico(hidden ? 'eyeOff' : 'eye')}</button>`;
+  const toolbar = `<div class="summary-toolbar" role="region" aria-label="Período del resumen">
+    <div class="summary-period-nav">
+      <button type="button" class="btn icon small" data-action="summary-month-step" data-step="-1" aria-label="Mes anterior">${ico('back')}</button>
+      <strong aria-live="polite">${esc(range.label)}</strong>
+      <button type="button" class="btn icon small" data-action="summary-month-step" data-step="1" ${range.month >= currentMonth ? 'disabled' : ''} aria-label="Mes siguiente">${ico('next')}</button>
+    </div>
+    <div class="seg" role="group" aria-label="Alcance del resumen">
+      <button type="button" data-action="summary-mode" data-mode="month" aria-pressed="${range.mode === 'month'}">Mes</button>
+      <button type="button" data-action="summary-mode" data-mode="3m" aria-pressed="${range.mode === '3m'}">3 meses</button>
+      <button type="button" data-action="summary-mode" data-mode="year" aria-pressed="${range.mode === 'year'}">Año</button>
+    </div>
+  </div>`;
+  const kpis = `<div class="summary-kpis ${hidden ? 'amounts-hidden' : ''}">
+    <div class="kpi-card">
+      <span class="kpi-label">${ico('trendUp')} Ingresos del período</span>
+      <strong class="kpi-value num pos">+ ${money(totalInc)}</strong>
+      <span class="kpi-sub">${T.plural(incomes.length, 'movimiento', 'movimientos')}</span>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-label">${ico('trendDown')} Gastos del período</span>
+      <strong class="kpi-value num out">− ${money(totalExp)}</strong>
+      <span class="kpi-sub">${T.plural(expenses.length, 'movimiento', 'movimientos')}</span>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-label">${ico('analytics')} Balance neto</span>
+      <strong class="kpi-value num ${net >= 0 ? 'pos' : 'neg'}">${net >= 0 ? '+ ' : '− '}${money(Math.abs(net))}</strong>
+      <span class="kpi-sub">${savePct !== null ? (savePct >= 0 ? `Tasa de ahorro: ${savePct} %` : `Déficit del período: ${Math.abs(savePct)} %`) : 'Sin ingresos registrados en este período'}</span>
+    </div>
+  </div>`;
+  return `${head('Resumen', { sub: range.label, extra: actionsHtml })}
+    ${toolbar}
+    ${kpis}
     <div class="grid summary-grid ${hidden ? 'amounts-hidden' : ''}">${cards.join('') || '<section class="card empty">Puedes activar las secciones de Resumen en Ajustes.</section>'}</div>`;
 }
 
@@ -824,7 +892,7 @@ function viewInicio() {
     </section>` : '';
   const balances = debtCard() + (w.has('cuentas') ? accountsCard() : '');
 
-  return `${head(greeting(), { sub: dateLabel, cls: 'home-head', extra: `<button type="button" class="btn icon circle-btn" data-action="go" data-view="asistente" aria-label="Preguntar al Asistente">${ico('bot')}</button>` })}
+  return `${head(greeting(), { sub: dateLabel, cls: 'home-head', extra: `<button type="button" class="btn icon circle-btn" data-action="assistant-open" aria-label="Preguntar al Asistente">${ico('bot')}</button>` })}
   <div class="grid home-grid">
     ${hero}
     ${creditAlerts()}
@@ -894,7 +962,7 @@ function filteredTx() {
 }
 
 /** Detalle de una transferencia, con el mismo formato de tiquete que un movimiento. */
-function viewTransferDetail(tr) {
+function viewTransferDetail(tr, { inline = false } = {}) {
   const fromAcc = accountById(tr.fromAccountId);
   const toAcc = accountById(tr.toAccountId);
   const hidden = ui.hideDetailAmount;
@@ -909,8 +977,8 @@ function viewTransferDetail(tr) {
   return `<div class="detail-wrap">
     <header class="detail-head">
       <div class="detail-head-l">
-        <button type="button" class="btn circle-btn" data-action="detail-back" aria-label="Volver">${ico('back')}</button>
-        <h1>Detalle</h1>
+        ${inline ? '' : `<button type="button" class="btn circle-btn" data-action="detail-back" aria-label="Volver">${ico('back')}</button>`}
+        <h1>${inline ? 'Detalle de transferencia' : 'Detalle'}</h1>
       </div>
       <div class="detail-head-r">
         <button type="button" class="btn circle-btn" data-action="detail-hide" aria-label="${hidden ? 'Mostrar monto' : 'Ocultar monto'}" aria-pressed="${hidden}">${ico(hidden ? 'eyeOff' : 'eye')}</button>
@@ -948,7 +1016,8 @@ function viewTransferDetail(tr) {
 function transferRow(tr) {
   const toAcc = accountById(tr.toAccountId);
   const fromAcc = accountById(tr.fromAccountId);
-  return `<button class="tx" data-action="tr-detail" data-id="${esc(tr.id)}" data-swipe="tr">
+  const selected = ui.view === 'movimientos' && desktopSplit.matches && ui.inlineSelectedKind === 'tr' && ui.inlineSelectedId === tr.id;
+  return `<button class="tx${selected ? ' is-selected' : ''}" data-action="tr-detail" data-id="${esc(tr.id)}" data-swipe="tr">
     <span class="cat" style="--cat:#2563eb" aria-hidden="true">${ico(tr.kind === 'creditPayment' ? 'card' : 'transfer')}</span>
     <span class="grow"><span class="title">${esc(tr.description || 'Transferencia')}</span><span class="meta">${tr.external ? 'Cuenta externa' : esc(fromAcc?.name || 'Cuenta eliminada')} → ${esc(toAcc?.name || 'Cuenta eliminada')}</span></span>
     <span class="tx-amounts"><span class="amount num">${safeMoney(tr.amount, tr.fromCurrency)}</span></span>
@@ -984,6 +1053,29 @@ function filteredTransfers() {
     .map((tr) => ({ ...tr, _kind: 'transfer' }));
 }
 
+function resolveInlineSelection(combined) {
+  if (!combined.length) {
+    ui.inlineSelectedId = null;
+    return null;
+  }
+  if (ui.inlineSelectedId) {
+    const found = combined.find((item) => item.id === ui.inlineSelectedId && (item._kind === 'transfer' ? 'tr' : 'tx') === ui.inlineSelectedKind);
+    if (found) return found;
+  }
+  const first = combined[0];
+  ui.inlineSelectedId = first.id;
+  ui.inlineSelectedKind = first._kind === 'transfer' ? 'tr' : 'tx';
+  return first;
+}
+
+function movementsAsideHtml(combined) {
+  const active = resolveInlineSelection(combined);
+  if (!active) {
+    return `<section class="card empty">Selecciona un movimiento para ver su tiquete completo, editarlo o registrar devoluciones.</section>`;
+  }
+  return active._kind === 'transfer' ? viewTransferDetail(active, { inline: true }) : viewTxDetail(active, { inline: true });
+}
+
 function txListHtml() {
   const list = filteredTx();
   const transfers = filteredTransfers();
@@ -995,11 +1087,22 @@ function txListHtml() {
   const inc = sum(list.filter((t) => t.type === 'income'));
   const exp = sum(list.filter((t) => t.type === 'expense'));
   const net = inc - exp;
-  let html = `<div class="tx-summary" role="status"><strong>${T.plural(list.length, 'movimiento', 'movimientos')}${transfers.length ? ` <small>· ${T.plural(transfers.length, 'transferencia', 'transferencias')}</small>` : ''}</strong>
+  const limit = Math.max(80, ui.txLimit || 80);
+  const shown = combined.slice(0, limit);
+  const remaining = combined.length - shown.length;
+  resolveInlineSelection(combined);
+  let masterHtml = `<div class="tx-summary" role="status"><strong>${T.plural(list.length, 'movimiento', 'movimientos')}${transfers.length ? ` <small>· ${T.plural(transfers.length, 'transferencia', 'transferencias')}</small>` : ''}</strong>
     ${list.length ? `<span class="num ${net >= 0 ? 'pos' : 'out'}">${net >= 0 ? '+' : '−'} ${money(Math.abs(net))}</span>` : ''}</div>`;
-  html += groupedTxHtml(combined.slice(0, 400));
-  if (combined.length > 400) html += '<p class="empty small">Mostramos los primeros 400. Usa los filtros para acotar.</p>';
-  return html;
+  masterHtml += groupedTxHtml(shown);
+  if (remaining > 0) {
+    masterHtml += `<div class="tx-load-more">
+      <button type="button" class="btn" data-action="tx-more">Mostrar ${Math.min(80, remaining)} más <span class="muted small">(${remaining} restantes)</span></button>
+    </div>`;
+  }
+  return `<div class="movements-layout">
+    <div class="movements-master">${masterHtml}</div>
+    <aside class="movements-aside" id="movements-aside" aria-label="Detalle del movimiento seleccionado">${movementsAsideHtml(combined)}</aside>
+  </div>`;
 }
 
 /** Filtros activos como chips que se quitan con un toque. */
@@ -1025,9 +1128,11 @@ function viewMovimientos() {
   const f = ui.filters;
   const count = [f.type === 'transfer', f.category, f.tag, f.accountId, f.recurring, f.month || f.from || f.to, f.min !== '' || f.max !== ''].filter(Boolean).length;
   const types = [['', 'Todo'], ['expense', 'Gastos'], ['income', 'Ingresos']];
-  return `${head('Movimientos')}
+  const headerActions = `<button type="button" class="btn icon circle-btn" data-action="assistant-open" aria-label="Preguntar al Asistente">${ico('bot')}</button>`;
+  return `${head('Movimientos', { extra: headerActions })}
   <div class="movement-toolbar">
-    <div class="sheet-search movement-search">${ico('search')}<input type="search" id="q" placeholder="Buscar por nombre, categoría, nota o monto" value="${esc(f.q)}" aria-label="Buscar movimientos" autocomplete="off"></div>
+    <div class="sheet-search movement-search">${ico('search')}<input type="search" id="q" placeholder="Buscar por nombre, categoría, nota o monto" value="${esc(f.q)}" aria-label="Buscar movimientos" autocomplete="off">
+      <button type="button" class="search-clear" id="q-clear" data-action="search-clear" aria-label="Limpiar búsqueda" ${f.q ? '' : 'hidden'}>${ico('close')}</button></div>
     <div class="movement-row">
       <div class="seg movement-types" role="group" aria-label="Tipo de movimiento">${types.map(([value, label]) =>
         `<button type="button" data-action="movement-type" data-type="${value}" aria-pressed="${(f.type || '') === value}">${label}</button>`).join('')}</div>
@@ -1224,7 +1329,7 @@ function viewPlan() {
   const complete = ui.planTab === 'complete';
   const counts = { active: plans.filter((p) => !p.complete).length, complete: plans.filter((p) => p.complete).length };
   const tab = (v, label, icon) => `<button type="button" data-action="plan-tab" data-tab="${v}" aria-pressed="${ui.planTab === v}">${ico(icon)}${label}<span class="count">${counts[v]}</span></button>`;
-  const header = head('Plan', { extra: `<button type="button" class="btn ghost small" data-action="plan-tab" data-tab="recurrentes">${ico('repeat')} Recurrentes</button>` });
+  const header = head('Plan', { extra: `<button type="button" class="btn ghost small" data-action="plan-tab" data-tab="recurrentes">${ico('repeat')} Recurrentes</button><button type="button" class="btn icon circle-btn" data-action="assistant-open" aria-label="Preguntar al Asistente">${ico('bot')}</button>` });
   if (!plans.length) return `${header}<div class="card">${emptyState(T.empty.plans, { icon: 'target' })}</div>`;
   const visible = plans.filter((plan) => plan.complete === complete);
   return `${header}<div class="plan-tabs seg wide" role="group" aria-label="Estado de los planes">
@@ -1546,6 +1651,26 @@ function chatMessageBody(m) {
     + `${m.warning ? `<div class="chat-warning">${ico('info')}<span>${esc(m.warning)} La respuesta es del modo local.</span></div>` : ''}`;
 }
 
+function chatFeedHtml(id = 'chat') {
+  const hasChat = ui.chat.length > 0;
+  if (!ui.chatLoaded) {
+    return '<div class="chat-welcome"><span class="typing" role="status" aria-label="Cargando la conversación"><i></i><i></i><i></i></span></div>';
+  }
+  if (hasChat) {
+    return `<div class="chat" id="${id}" role="log" aria-label="Conversación con el asistente" aria-live="polite">
+      ${ui.chat.map((m) => `<div class="msg ${m.role} ${m.failed ? 'failed' : ''}">${chatMessageBody(m)}</div>`).join('')}
+    </div>`;
+  }
+  return `<div class="chat-welcome">
+    <div class="chat-hero-ico" aria-hidden="true">${ico('bot')}</div>
+    <h2 class="chat-hero-title">Hola, soy Bolsillo.</h2>
+    <p class="chat-hero-sub">Pregúntame lo que quieras sobre tu dinero: gastos, tarjetas, metas o si te alcanza para algo. También puedo registrar, pagar o corregir movimientos: tú confirmas antes de guardar.</p>
+    <div class="chat-suggestions">
+      ${SUGGESTIONS.map((s) => `<button type="button" class="chat-sug" data-action="ask" data-q="${esc(s)}" ${ui.asking ? 'disabled' : ''}>${esc(s)}</button>`).join('')}
+    </div>
+  </div>`;
+}
+
 function viewAsistente() {
   const hasChat = ui.chat.length > 0;
   return `<div class="chat-screen">
@@ -1559,23 +1684,59 @@ function viewAsistente() {
         ${hasChat ? `<button type="button" class="btn small" data-action="chat-clear" ${ui.asking ? 'disabled' : ''}>Nueva</button>` : ''}
       </div>
     </header>
-    ${!ui.chatLoaded ? '<div class="chat-welcome"><span class="typing" role="status" aria-label="Cargando la conversación"><i></i><i></i><i></i></span></div>' : hasChat
-      ? `<div class="chat" id="chat" role="log" aria-label="Conversación con el asistente" aria-live="polite">
-          ${ui.chat.map((m) => `<div class="msg ${m.role} ${m.failed ? 'failed' : ''}">${chatMessageBody(m)}</div>`).join('')}
-        </div>`
-      : `<div class="chat-welcome">
-          <div class="chat-hero-ico" aria-hidden="true">${ico('bot')}</div>
-          <h2 class="chat-hero-title">Hola, soy Bolsillo.</h2>
-          <p class="chat-hero-sub">Pregúntame lo que quieras sobre tu dinero: gastos, tarjetas, metas o si te alcanza para algo. También puedo registrar, pagar o corregir movimientos: tú confirmas antes de guardar.</p>
-          <div class="chat-suggestions">
-            ${SUGGESTIONS.map((s) => `<button type="button" class="chat-sug" data-action="ask" data-q="${esc(s)}" ${ui.asking ? 'disabled' : ''}>${esc(s)}</button>`).join('')}
-          </div>
-        </div>`}
+    ${chatFeedHtml('chat')}
     <form class="chat-pill" data-form="ask">
       <input name="question" placeholder="Pregunta sobre tu dinero…" aria-label="Pregunta" autocomplete="off" maxlength="1000" required>
       <button type="submit" class="chat-send" ${ui.asking ? 'disabled' : ''} aria-label="Enviar">${ico('send')}</button>
     </form>
   </div>`;
+}
+
+function renderAssistantDrawer() {
+  const drawer = $('#assistant-drawer');
+  if (!drawer || !drawer.open) return;
+  const input = $('[data-form="ask"] input', drawer);
+  const draft = input?.value || '';
+  const focused = document.activeElement === input;
+  const hasChat = ui.chat.length > 0;
+  drawer.innerHTML = `<section class="assistant-drawer-panel">
+    <header class="sheet-head">
+      <div class="row"><span class="cat sm" style="--cat:#2563eb" aria-hidden="true">${ico('bot')}</span><h2 id="assistant-drawer-title">Asistente Bolsillo</h2></div>
+      <div class="row">
+        <button type="button" class="btn small ghost" data-action="chat-memory" aria-haspopup="dialog">${ico('book')} Memoria</button>
+        ${hasChat ? `<button type="button" class="btn small ghost" data-action="chat-clear" ${ui.asking ? 'disabled' : ''}>Nueva</button>` : ''}
+        <button type="button" class="btn icon" data-action="assistant-close" aria-label="Cerrar asistente">${ico('close')}</button>
+      </div>
+    </header>
+    ${chatFeedHtml('drawer-chat')}
+    <form class="chat-pill" data-form="ask">
+      <input name="question" placeholder="Pregunta sobre esta pantalla o tu dinero…" aria-label="Pregunta al asistente" autocomplete="off" maxlength="1000" required>
+      <button type="submit" class="chat-send" ${ui.asking ? 'disabled' : ''} aria-label="Enviar">${ico('send')}</button>
+    </form>
+  </section>`;
+  const nextInput = $('[data-form="ask"] input', drawer);
+  if (nextInput) {
+    nextInput.value = draft;
+    if (focused) nextInput.focus({ preventScroll: true });
+  }
+  const chat = $('#drawer-chat', drawer);
+  if (chat) chat.scrollTop = chat.scrollHeight;
+}
+
+function openAssistantDrawer() {
+  if (ui.view === 'asistente') {
+    $('[data-form="ask"] input')?.focus();
+    return;
+  }
+  const drawer = $('#assistant-drawer');
+  if (!drawer) {
+    actions.go({ dataset: { view: 'asistente' } });
+    return;
+  }
+  if (!ui.chatLoaded) void loadChat();
+  if (!drawer.open) openSheet(drawer);
+  renderAssistantDrawer();
+  $('[data-form="ask"] input', drawer)?.focus({ preventScroll: true });
 }
 
 function viewAjustes() {
@@ -1671,7 +1832,16 @@ function navHtml() {
     const active = current === v;
     return `<button data-action="go" data-view="${v}" ${active ? 'aria-current="page"' : ''}><span class="ico">${ico(icon)}</span><span class="nav-lbl">${label}</span></button>`;
   };
-  return `${brandHtml()}<span class="nav-pill" aria-hidden="true"></span>${NAV.map(item).join('')}`;
+  const quick = `<div class="nav-quick">
+    <button type="button" class="nav-cta" data-action="capture-smart" title="Registrar movimiento (Ctrl+K)">
+      <span class="row nowrap"><span class="ico">${ico('plus')}</span><span class="nav-lbl">Registrar</span></span>
+      <kbd class="kbd-hint">Ctrl K</kbd>
+    </button>
+    <button type="button" class="nav-ai" data-action="assistant-open">
+      <span class="ico">${ico('bot')}</span><span class="nav-lbl">Asistente IA</span>
+    </button>
+  </div>`;
+  return `${brandHtml()}<span class="nav-pill" aria-hidden="true"></span>${NAV.map(item).join('')}${quick}`;
 }
 
 function syncNavPill() {
@@ -1726,6 +1896,89 @@ function afterRender(main, changed) {
   main.querySelectorAll('.usage > span, .hbar .fill').forEach((bar) => bar.classList.add('grow-in'));
 }
 
+let syncingUrl = false;
+function syncUrlState(replace = false) {
+  if (sharedCode || syncingUrl) return;
+  const p = new URLSearchParams();
+  if (ui.creditCardId) {
+    p.set('vista', 'tarjeta');
+    p.set('id', ui.creditCardId);
+    if (ui.creditTab && ui.creditTab !== 'corte') p.set('tab', ui.creditTab);
+  } else if (ui.txDetailId) {
+    p.set('vista', ui.view);
+    p.set('tx', ui.txDetailId);
+  } else if (ui.trDetailId) {
+    p.set('vista', ui.view);
+    p.set('tr', ui.trDetailId);
+  } else if (ui.view === 'plan' && ui.recurringDetailId) {
+    p.set('vista', 'plan');
+    p.set('tab', 'recurrentes');
+    p.set('rec', ui.recurringDetailId);
+  } else {
+    if (ui.view && ui.view !== 'inicio') p.set('vista', ui.view);
+    if (ui.view === 'plan' && ui.planTab && ui.planTab !== 'active') p.set('tab', ui.planTab);
+    if (ui.view === 'listas' && ui.list?.code) p.set('codigo', ui.list.code);
+    if (ui.view === 'resumen') {
+      if (ui.summaryMonth) p.set('mes', ui.summaryMonth);
+      if (ui.summaryMode && ui.summaryMode !== 'month') p.set('alcance', ui.summaryMode);
+    }
+    if (ui.view === 'movimientos') {
+      const f = ui.filters;
+      if (f.type) p.set('tipo', f.type);
+      if (f.category) p.set('cat', f.category);
+      if (f.month) p.set('mes', f.month);
+      if (f.accountId) p.set('cuenta', f.accountId);
+      if (f.tag) p.set('tag', f.tag);
+      if (f.q) p.set('q', f.q);
+    }
+  }
+  const qs = p.toString();
+  const nextUrl = `${location.pathname}${qs ? '?' + qs : ''}`;
+  if (nextUrl === `${location.pathname}${location.search}`) return;
+  try {
+    history[replace ? 'replaceState' : 'pushState']({ view: ui.view }, '', nextUrl);
+  } catch { /* entorno sin History API */ }
+}
+
+function applyUrlState() {
+  if (sharedCode) return;
+  const p = new URLSearchParams(location.search);
+  const vista = p.get('vista');
+  ui.creditCardId = null;
+  ui.txDetailId = null;
+  ui.trDetailId = null;
+  ui.recurringDetailId = null;
+  if (vista === 'tarjeta' && p.get('id')) {
+    ui.creditCardId = p.get('id');
+    ui.creditTab = ['corte', 'cuotas', 'historial'].includes(p.get('tab')) ? p.get('tab') : 'corte';
+    return;
+  }
+  if (vista && Object.hasOwn(VIEWS, vista)) ui.view = vista;
+  else ui.view = 'inicio';
+  if (p.get('tx')) ui.txDetailId = p.get('tx');
+  if (p.get('tr')) ui.trDetailId = p.get('tr');
+  if (ui.view === 'plan') {
+    const tab = p.get('tab');
+    if (['active', 'complete', 'recurrentes'].includes(tab)) ui.planTab = tab;
+    if (p.get('rec')) ui.recurringDetailId = p.get('rec');
+  }
+  if (ui.view === 'resumen') {
+    if (/^\d{4}-\d{2}$/.test(p.get('mes') || '')) ui.summaryMonth = p.get('mes');
+    if (['month', '3m', 'year'].includes(p.get('alcance'))) ui.summaryMode = p.get('alcance');
+  }
+  if (ui.view === 'movimientos') {
+    ui.filters = {
+      ...emptyFilters(),
+      type: p.get('tipo') || '',
+      category: p.get('cat') || '',
+      month: p.get('mes') || '',
+      accountId: p.get('cuenta') || '',
+      tag: p.get('tag') || '',
+      q: p.get('q') || '',
+    };
+  }
+}
+
 function render() {
   releaseCharts();
   document.body.classList.toggle('shared', !!sharedCode);
@@ -1735,19 +1988,21 @@ function render() {
     enhanceControls($('#main'));
     return;
   }
-  const detailTx = ui.txDetailId ? S.transactions.find((t) => t.id === ui.txDetailId) : null;
+  const detailCard = ui.creditCardId ? creditAccounts().find((c) => c.id === ui.creditCardId) : null;
+  if (ui.creditCardId && !detailCard) ui.creditCardId = null;
+  const detailTx = !detailCard && ui.txDetailId ? S.transactions.find((t) => t.id === ui.txDetailId) : null;
   if (ui.txDetailId && !detailTx) ui.txDetailId = null;
-  const detailTr = !detailTx && ui.trDetailId ? (S.transfers || []).find((t) => t.id === ui.trDetailId) : null;
+  const detailTr = !detailCard && !detailTx && ui.trDetailId ? (S.transfers || []).find((t) => t.id === ui.trDetailId) : null;
   if (ui.trDetailId && !detailTr) ui.trDetailId = null;
-  const recurringDetail = ui.view === 'plan' && S.recurring.some((r) => r.id === ui.recurringDetailId);
-  const isSubview = !!(detailTx || detailTr || recurringDetail || ui.view === 'asistente');
+  const recurringDetail = !detailCard && ui.view === 'plan' && S.recurring.some((r) => r.id === ui.recurringDetailId);
+  const isSubview = !!(detailCard || detailTx || detailTr || recurringDetail || ui.view === 'asistente');
   document.body.classList.toggle('subview', isSubview);
-  // El botón flotante usa la acción de creación de la pantalla activa.
+  // El botón flotante está disponible en Inicio, Movimientos, Resumen y Plan.
   const register = $('#register-fab');
   const planFab = ui.view === 'plan';
   const recurringFab = planFab && ui.planTab === 'recurrentes';
   const label = recurringFab ? 'Agregar recurrente' : planFab ? 'Crear plan' : 'Registrar movimiento';
-  register.hidden = isSubview || !['inicio', 'plan'].includes(ui.view);
+  register.hidden = isSubview || !['inicio', 'movimientos', 'resumen', 'plan'].includes(ui.view);
   register.dataset.action = recurringFab ? 'rec-new' : planFab ? 'plan-create' : 'capture';
   register.setAttribute('aria-label', label);
   register.title = label;
@@ -1756,12 +2011,30 @@ function render() {
   $('#nav').innerHTML = navHtml();
   syncNavPill();
   const main = $('#main');
-  main.innerHTML = detailTx ? viewTxDetail(detailTx) : detailTr ? viewTransferDetail(detailTr) : (VIEWS[ui.view] || viewInicio)();
+  main.innerHTML = detailCard
+    ? viewTarjeta(detailCard)
+    : detailTx
+      ? viewTxDetail(detailTx)
+      : detailTr
+        ? viewTransferDetail(detailTr)
+        : (VIEWS[ui.view] || viewInicio)();
   enhanceControls(main);
-  const nextView = detailTx ? `tx:${detailTx.id}` : detailTr ? `tr:${detailTr.id}` : recurringDetail ? `rec:${ui.recurringDetailId}` : ui.view === 'listas' && ui.list ? `lista:${ui.list.code}` : `${ui.view}:${ui.view === 'plan' ? ui.planTab : ''}`;
+  const nextView = detailCard
+    ? `card:${detailCard.id}:${ui.creditTab}`
+    : detailTx
+      ? `tx:${detailTx.id}`
+      : detailTr
+        ? `tr:${detailTr.id}`
+        : recurringDetail
+          ? `rec:${ui.recurringDetailId}`
+          : ui.view === 'listas' && ui.list
+            ? `lista:${ui.list.code}`
+            : `${ui.view}:${ui.view === 'plan' ? ui.planTab : ''}`;
   const changed = Boolean(renderedView) && nextView !== renderedView;
   renderedView = nextView;
   afterRender(main, changed);
+  syncUrlState();
+  renderAssistantDrawer();
   if (ui.scrollTo) {
     const target = document.getElementById(ui.scrollTo);
     ui.scrollTo = null;
@@ -2246,69 +2519,109 @@ function cycleDetails(cycle, card, upcoming = false) {
     ${upcoming ? '' : `<button type="button" class="btn small" data-action="credit-statement" data-id="${esc(card.id)}" data-cut="${esc(cycle.cutDate)}">${cycle.estimated ? 'Confirmar este extracto' : 'Editar este extracto'}</button>`}</details>`;
 }
 
-function openCreditDetail(card, { highlight = null } = {}) {
-  if (!card?.creditStatus) throw new Error(T.reloadCard);
-  creditHighlight = highlight;
+function viewTarjeta(card) {
   const { credit, creditStatus: status } = card;
   const statement = status.statement;
   const amount = (n) => safeMoney(n, card.currency);
   const date = (value) => esc(niceDate(value));
   const id = esc(card.id);
-  const usage = credit.limit ? status.debt / credit.limit * 100 : 0;
+  const usage = credit.limit ? (status.debt / credit.limit) * 100 : 0;
   const [stateLabel] = creditState(card);
   const statementChip = statement ? statusChip(...statementState(statement)) : '';
-  $('#dialog').innerHTML = `<div class="sheet-head"><div><p class="small muted">Tarjeta de crédito${card.issuer ? ' · ' + esc(card.issuer) : ''}${card.last4 ? ` · •••• ${esc(card.last4)}` : ''}</p>
-    <h2 id="dialog-title">${esc(card.name)}</h2></div>
-    <button type="button" class="btn icon" data-action="close" aria-label="Cerrar tarjeta" autofocus>${ico('close')}</button></div>
-    <div class="credit-detail">
-      <section class="credit-available" aria-label="Cupo de ${esc(card.name)}: ${esc(stateLabel)}">
-        <div class="row between"><span class="small">Cupo disponible</span>${creditChip(card)}</div>
-        ${flow(status.available, { key: `cupo:${card.id}`, currency: card.currency, cls: 'credit-value' })}
-        ${usageBar(usage, 'Cupo usado')}
-        <div class="row between small credit-figures"><span>Deuda <b class="num">${amount(status.debt)}</b></span><span>Cupo <b class="num">${amount(credit.limit)}</b></span></div>
-        ${status.overLimit ? `<p class="inline-alert bad">${ico('error')}<span>Sobrecupo de <b>${amount(status.overLimit)}</b>. Registra un abono para volver a tener cupo.</span></p>` : ''}
-        ${status.surplus ? `<p class="inline-note good">${ico('success')}<span>Saldo a favor de <b>${amount(status.surplus)}</b>.</span></p>` : ''}
-      </section>
-      <div class="credit-cycle small"><span>Próximo corte<strong>${date(status.nextCut)}</strong></span>
-        <span>Pago habitual<strong>Día ${credit.payDay} de cada mes</strong></span></div>
-      <section class="credit-statement">
-        <div class="row between"><h3>Extracto</h3>${statementChip}</div>
-        ${statement ? `<p class="credit-statement-dates small muted">Corte ${date(statement.cutDate)} · Vence ${date(statement.dueDate)}</p>
-          <dl class="credit-statement-values">
-            <div><dt>Total</dt><dd class="num">${amount(statement.total)}</dd></div>
-            <div><dt>Abonado</dt><dd class="num">${amount(statement.paid)}</dd></div>
-            <div class="credit-pending"><dt>Pendiente del extracto</dt><dd class="num">${amount(statement.pending)}</dd></div>
-            ${statement.minimumPending === null ? '' : `<div><dt>Mínimo pendiente</dt><dd class="num">${amount(statement.minimumPending)}</dd></div>`}
-          </dl>` : status.needsStatement
-          ? `<p class="inline-note">${ico('receipt')}<span>Confirma el extracto de tu banco y te recordaremos cuánto y cuándo pagar.</span></p>`
-          : `<p class="inline-note">${ico('clock')}<span>${status.debt > 0 ? `Lo que debes aún no ha pasado por un corte. Se factura el ${date(status.nextCut)}.` : 'No tienes nada facturado por pagar.'}</span></p>`}
-        ${statement?.exceedsDebt && !statement.unrecorded ? `<p class="inline-alert info">${ico('bell')}<span>El pendiente de este extracto supera tu deuda registrada en ${amount(statement.exceedsDebt)}. Te mostramos solo lo que debes; revisa los abonos o la deuda inicial.</span></p>` : ''}
-        ${statement?.unrecorded ? `<p class="inline-alert info">${ico('bell')}<span>El extracto dice ${amount(statement.total)}, pero en Bolsillo tenías ${amount(statement.total - statement.unrecorded)} de deuda a ese corte. Registra las compras que faltan o edita el extracto para anotar intereses y cargos.</span></p>` : ''}
-        ${statement && status.needsStatement ? `<p class="inline-alert info">${ico('bell')}<span>Ya pasó un corte nuevo (${date(status.lastCut)}). Confirma ese extracto para mantener el recordatorio al día.</span></p>` : ''}
-        ${statement ? `<details class="movement-disclosure" ${hasHighlight(statement) ? 'open' : ''}><summary>Movimientos de este corte ${ico('chev')}</summary>${cycleMovements(statement, card.currency)}</details>` : ''}
-        <div class="row credit-actions">
-          ${statement && status.needsStatement
-            ? `<button type="button" class="btn small primary" data-action="credit-statement" data-id="${id}" data-fresh="true">Confirmar extracto nuevo</button>
-               <button type="button" class="btn small ghost" data-action="credit-statement" data-id="${id}">Editar el anterior</button>`
-            : statement || status.needsStatement
-              ? `<button type="button" class="btn small" data-action="credit-statement" data-id="${id}">${statement && !statement.estimated ? 'Editar extracto' : 'Confirmar extracto'}</button>`
-              : ''}
-        </div>
-      </section>
-      <section class="credit-statement"><h3>Extractos anteriores</h3>
-        ${[...(status.history || [])].reverse().map((st) => cycleDetails(st, card)).join('') || '<p class="muted small">Aún no hay cortes anteriores.</p>'}
-        <button type="button" class="btn small" data-action="credit-statement" data-id="${id}" data-cut="past">Agregar extracto anterior</button></section>
-      ${status.upcoming?.length ? `<section class="credit-statement"><h3>Próximos pagos estimados</h3>
-        ${status.upcoming.map((st) => cycleDetails(st, card, true)).join('')}</section>` : ''}
-      <div class="sheet-actions">
-        <button type="button" class="btn" data-action="credit-purchase" data-id="${id}">${ico('plus')} Registrar compra</button>
-        <button type="button" class="btn primary" data-action="credit-payment" data-id="${id}">${ico('handCoins')} Registrar abono</button>
-        <button type="button" class="btn" data-action="credit-edit" data-id="${id}">${ico('pencil')} Editar</button>
+  const tab = ['corte', 'cuotas', 'historial'].includes(ui.creditTab) ? ui.creditTab : 'corte';
+  const sub = ['Tarjeta de crédito', card.issuer, card.last4 ? `•••• ${card.last4}` : ''].filter(Boolean).join(' · ');
+  const headerActions = `<button type="button" class="btn icon circle-btn" data-action="assistant-open" aria-label="Preguntar al Asistente">${ico('bot')}</button>
+    <button type="button" class="btn icon circle-btn" data-action="credit-edit" data-id="${id}" aria-label="Editar tarjeta">${ico('pencil')}</button>`;
+
+  const sideHtml = `<div class="credit-page-side">
+    <section class="credit-available" aria-label="Cupo de ${esc(card.name)}: ${esc(stateLabel)}">
+      <div class="row between"><span class="small">Cupo disponible</span>${creditChip(card)}</div>
+      ${flow(status.available, { key: `cupo:${card.id}`, currency: card.currency, cls: 'credit-value' })}
+      ${usageBar(usage, 'Cupo usado')}
+      <div class="row between small credit-figures"><span>Deuda <b class="num">${amount(status.debt)}</b></span><span>Cupo <b class="num">${amount(credit.limit)}</b></span></div>
+      ${status.overLimit ? `<p class="inline-alert bad">${ico('error')}<span>Sobrecupo de <b>${amount(status.overLimit)}</b>. Registra un abono para volver a tener cupo.</span></p>` : ''}
+      ${status.surplus ? `<p class="inline-note good">${ico('success')}<span>Saldo a favor de <b>${amount(status.surplus)}</b>.</span></p>` : ''}
+    </section>
+    <div class="credit-toolbar">
+      <button type="button" class="btn" data-action="credit-purchase" data-id="${id}">${ico('plus')} Registrar compra</button>
+      <button type="button" class="btn primary" data-action="credit-payment" data-id="${id}">${ico('handCoins')} Registrar abono</button>
+    </div>
+    <div class="credit-cycle small">
+      <span>Próximo corte<strong>${date(status.nextCut)}</strong></span>
+      <span>Pago habitual<strong>Día ${credit.payDay} de cada mes</strong></span>
+    </div>
+    <section class="card credit-statement">
+      <div class="row between"><h3>Resumen del extracto</h3>${statementChip}</div>
+      ${statement ? `<p class="credit-statement-dates small muted">Corte ${date(statement.cutDate)} · Vence ${date(statement.dueDate)}</p>
+        <dl class="credit-statement-values">
+          <div><dt>Total facturado</dt><dd class="num">${amount(statement.total)}</dd></div>
+          <div><dt>Abonado</dt><dd class="num">${amount(statement.paid)}</dd></div>
+          <div class="credit-pending"><dt>Pendiente del extracto</dt><dd class="num">${amount(statement.pending)}</dd></div>
+          ${statement.minimumPending === null ? '' : `<div><dt>Mínimo pendiente</dt><dd class="num">${amount(statement.minimumPending)}</dd></div>`}
+        </dl>` : status.needsStatement
+        ? `<p class="inline-note">${ico('receipt')}<span>Confirma el extracto de tu banco y te recordaremos cuánto y cuándo pagar.</span></p>`
+        : `<p class="inline-note">${ico('clock')}<span>${status.debt > 0 ? `Lo que debes aún no ha pasado por un corte. Se factura el ${date(status.nextCut)}.` : 'No tienes nada facturado por pagar.'}</span></p>`}
+      ${statement?.exceedsDebt && !statement.unrecorded ? `<p class="inline-alert info">${ico('bell')}<span>El pendiente de este extracto supera tu deuda registrada en ${amount(statement.exceedsDebt)}. Te mostramos solo lo que debes; revisa los abonos o la deuda inicial.</span></p>` : ''}
+      ${statement?.unrecorded ? `<p class="inline-alert info">${ico('bell')}<span>El extracto dice ${amount(statement.total)}, pero en Bolsillo tenías ${amount(statement.total - statement.unrecorded)} de deuda a ese corte. Registra las compras que faltan o edita el extracto para anotar intereses y cargos.</span></p>` : ''}
+      ${statement && status.needsStatement ? `<p class="inline-alert info">${ico('bell')}<span>Ya pasó un corte nuevo (${date(status.lastCut)}). Confirma ese extracto para mantener el recordatorio al día.</span></p>` : ''}
+      <div class="row credit-actions">
+        ${statement && status.needsStatement
+          ? `<button type="button" class="btn small primary" data-action="credit-statement" data-id="${id}" data-fresh="true">Confirmar extracto nuevo</button>
+             <button type="button" class="btn small ghost" data-action="credit-statement" data-id="${id}">Editar el anterior</button>`
+          : statement || status.needsStatement
+            ? `<button type="button" class="btn small" data-action="credit-statement" data-id="${id}">${statement && !statement.estimated ? 'Editar extracto' : 'Confirmar extracto'}</button>`
+            : ''}
       </div>
-      ${statement?.externalPaid > 0 ? `<p class="inline-note">Hay ${amount(statement.externalPaid)} en abonos antiguos sin fecha. En Registrar abono, selecciona Cuenta externa para indicar cuándo pagaste.</p>` : ''}
-    </div>`;
-  showDialog('credit');
-  $('#dialog .is-new')?.scrollIntoView({ block: 'center', behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+      ${statement?.externalPaid > 0 ? `<p class="inline-note small">Hay ${amount(statement.externalPaid)} en abonos antiguos sin fecha. En Registrar abono, selecciona Cuenta externa para indicar cuándo pagaste.</p>` : ''}
+    </section>
+  </div>`;
+
+  const upcomingCount = status.upcoming?.length || 0;
+  const historyCount = status.history?.length || 0;
+  let tabBody = '';
+  if (tab === 'corte') {
+    tabBody = `<section class="card credit-statement">
+      <h3>Movimientos del último corte</h3>
+      ${statement ? cycleMovements(statement, card.currency) : '<p class="muted small">Aún no hay un corte facturado para mostrar movimientos.</p>'}
+    </section>`;
+  } else if (tab === 'cuotas') {
+    tabBody = `<section class="card credit-statement">
+      <h3>Próximos pagos estimados</h3>
+      ${upcomingCount ? status.upcoming.map((st) => cycleDetails(st, card, true)).join('') : '<p class="muted small">No tienes cuotas ni cobros estimados para los próximos cortes.</p>'}
+    </section>`;
+  } else {
+    tabBody = `<section class="card credit-statement">
+      <div class="row between"><h3>Extractos anteriores</h3>
+        <button type="button" class="btn small" data-action="credit-statement" data-id="${id}" data-cut="past">${ico('plus')} Agregar anterior</button></div>
+      ${historyCount ? [...(status.history || [])].reverse().map((st) => cycleDetails(st, card)).join('') : '<p class="muted small">Aún no hay cortes anteriores registrados.</p>'}
+    </section>`;
+  }
+
+  const mainHtml = `<div class="credit-page-main">
+    <div class="seg wide" role="group" aria-label="Secciones de la tarjeta">
+      <button type="button" data-action="credit-tab" data-tab="corte" aria-pressed="${tab === 'corte'}">${ico('receipt')} Corte actual</button>
+      <button type="button" data-action="credit-tab" data-tab="cuotas" aria-pressed="${tab === 'cuotas'}">${ico('calendar')} Próximos (${upcomingCount})</button>
+      <button type="button" data-action="credit-tab" data-tab="historial" aria-pressed="${tab === 'historial'}">${ico('list')} Historial (${historyCount})</button>
+    </div>
+    ${tabBody}
+  </div>`;
+
+  return `${head(card.name, { sub, back: 'credit-back', extra: headerActions })}
+    <div class="credit-page-grid">${sideHtml}${mainHtml}</div>`;
+}
+
+function openCreditDetail(card, { highlight = null } = {}) {
+  if (!card?.creditStatus) throw new Error(T.reloadCard);
+  creditHighlight = highlight;
+  if ($('#dialog').open) $('#dialog').close();
+  ui.creditCardId = card.id;
+  if (highlight) {
+    const inUpcoming = card.creditStatus.upcoming?.some((c) => hasHighlight(c));
+    const inHistory = card.creditStatus.history?.some((c) => hasHighlight(c));
+    ui.creditTab = inUpcoming ? 'cuotas' : inHistory ? 'historial' : 'corte';
+  }
+  render();
+  $('.is-new')?.scrollIntoView({ block: 'center', behavior: reducedMotion.matches ? 'auto' : 'smooth' });
 }
 
 function openCreditStatement(card, fresh, cut) {
@@ -2475,6 +2788,7 @@ async function loadChat() {
     ui.chatLoading = false;
     ui.chatLoaded = true;
     if (S && ui.view === 'asistente') render();
+    else renderAssistantDrawer();
   }
 }
 
@@ -2493,11 +2807,13 @@ function refreshPendingMessage(reply) {
   if (chatFrame) return;
   chatFrame = requestAnimationFrame(() => {
     chatFrame = 0;
-    const node = $('#chat .msg.bot:last-child');
-    if (!node || ui.view !== 'asistente') return;
-    node.innerHTML = chatMessageBody(reply);
-    const chat = $('#chat');
-    if (chat) chat.scrollTop = chat.scrollHeight;
+    for (const chatId of ['#chat', '#drawer-chat']) {
+      const node = $(`${chatId} .msg.bot:last-child`);
+      if (!node) continue;
+      node.innerHTML = chatMessageBody(reply);
+      const chat = $(chatId);
+      if (chat) chat.scrollTop = chat.scrollHeight;
+    }
   });
 }
 
@@ -2561,13 +2877,17 @@ async function ask(question) {
     ui.asking = false;
     reply.pending = false;
     if (S && ui.view === 'asistente') {
-      const input = $('[data-form="ask"] input');
+      const input = $('#main [data-form="ask"] input');
       const draft = input?.value;
       const focused = document.activeElement === input;
       render();
-      const nextInput = $('[data-form="ask"] input');
-      nextInput.value = draft || '';
-      if (focused) nextInput.focus({ preventScroll: true });
+      const nextInput = $('#main [data-form="ask"] input');
+      if (nextInput) {
+        nextInput.value = draft || '';
+        if (focused) nextInput.focus({ preventScroll: true });
+      }
+    } else {
+      renderAssistantDrawer();
     }
   }
 }
@@ -2615,6 +2935,7 @@ async function chatDecision(el) {
   } finally {
     message.draftBusy = false;
     if (S && ui.view === 'asistente') render();
+    else renderAssistantDrawer();
   }
   if (message.draftStatus === 'saved') {
     try { await reload(); } catch (error) { notify(error.message, { type: 'error' }); }
@@ -2687,15 +3008,61 @@ const actions = {
     ui.txDetailId = null;
     ui.trDetailId = null;
     ui.recurringDetailId = null;
+    ui.creditCardId = null;
+    ui.txLimit = 80;
     if (el.dataset.tab) ui.planTab = el.dataset.tab;
     if (el.dataset.section) ui.scrollTo = el.dataset.section;
     if (ui.view !== 'listas') ui.list = null;
     if ($('#dialog').open) $('#dialog').close();
+    if ($('#assistant-drawer')?.open && view === 'asistente') $('#assistant-drawer').close();
     if (!el.dataset.section) scrollTo(0, 0);
     render();
     if (!el.dataset.section) $('#main').focus({ preventScroll: true });
   },
   'go-more'() { actions.go({ dataset: { view: 'mas' } }); },
+  'assistant-open': openAssistantDrawer,
+  'assistant-close'() { $('#assistant-drawer')?.close(); },
+  'summary-month-step'(el) {
+    const current = today().slice(0, 7);
+    const baseMonth = ui.summaryMonth || current;
+    const next = shiftMonth(baseMonth, Number(el.dataset.step));
+    if (next <= current) {
+      ui.summaryMonth = next === current ? '' : next;
+      render();
+    }
+  },
+  'summary-mode'(el) {
+    ui.summaryMode = el.dataset.mode || 'month';
+    render();
+  },
+  'tx-more'() {
+    ui.txLimit = (ui.txLimit || 80) + 80;
+    const box = $('#tx-list');
+    if (box) box.innerHTML = txListHtml();
+  },
+  'search-clear'() {
+    ui.filters.q = '';
+    ui.txLimit = 80;
+    const q = $('#q');
+    if (q) {
+      q.value = '';
+      q.focus();
+    }
+    const clearBtn = $('#q-clear');
+    if (clearBtn) clearBtn.hidden = true;
+    const box = $('#tx-list');
+    if (box) box.innerHTML = txListHtml();
+    syncUrlState(true);
+  },
+  'credit-tab'(el) {
+    ui.creditTab = el.dataset.tab || 'corte';
+    render();
+  },
+  'credit-back'() {
+    ui.creditCardId = null;
+    render();
+    scrollTo(0, 0);
+  },
   analyze: () => analyze('manual'),
   'summary-privacy'() { ui.hideSummaryAmounts = !ui.hideSummaryAmounts; render(); $('[data-action="summary-privacy"]').focus({ preventScroll: true }); },
   capture: openRegister,
@@ -2883,10 +3250,58 @@ const actions = {
   'date-cancel'() { $('#date-picker').close(); },
   'date-clear'() { applyDate(''); },
   'date-confirm'() { applyDate(dateSelection.selected); },
-  detail(el) { ui.trDetailId = null; ui.txDetailId = el.dataset.id; render(); scrollTo(0, 0); },
-  'tr-detail'(el) { ui.txDetailId = null; ui.trDetailId = el.dataset.id; render(); scrollTo(0, 0); },
-  'detail-back'() { ui.txDetailId = null; ui.trDetailId = null; render(); },
-  'detail-hide'() { ui.hideDetailAmount = !ui.hideDetailAmount; render(); },
+  detail(el) {
+    const id = el.dataset.id;
+    if (ui.view === 'movimientos' && desktopSplit.matches && !ui.creditCardId && !ui.txDetailId && !ui.trDetailId && el.closest('.movements-master')) {
+      ui.inlineSelectedKind = 'tx';
+      ui.inlineSelectedId = id;
+      $$('.movements-master .tx.is-selected').forEach((row) => row.classList.remove('is-selected'));
+      el.classList.add('is-selected');
+      const aside = $('#movements-aside');
+      const tx = S.transactions.find((t) => t.id === id);
+      if (aside && tx) aside.innerHTML = viewTxDetail(tx, { inline: true });
+      return;
+    }
+    ui.trDetailId = null;
+    ui.txDetailId = id;
+    render();
+    scrollTo(0, 0);
+  },
+  'tr-detail'(el) {
+    const id = el.dataset.id;
+    if (ui.view === 'movimientos' && desktopSplit.matches && !ui.creditCardId && !ui.txDetailId && !ui.trDetailId && el.closest('.movements-master')) {
+      ui.inlineSelectedKind = 'tr';
+      ui.inlineSelectedId = id;
+      $$('.movements-master .tx.is-selected').forEach((row) => row.classList.remove('is-selected'));
+      el.classList.add('is-selected');
+      const aside = $('#movements-aside');
+      const tr = (S.transfers || []).find((t) => t.id === id);
+      if (aside && tr) aside.innerHTML = viewTransferDetail(tr, { inline: true });
+      return;
+    }
+    ui.txDetailId = null;
+    ui.trDetailId = id;
+    render();
+    scrollTo(0, 0);
+  },
+  'detail-back'() {
+    ui.txDetailId = null;
+    ui.trDetailId = null;
+    if (ui.returnToCardId) {
+      ui.creditCardId = ui.returnToCardId;
+      ui.returnToCardId = null;
+    }
+    render();
+  },
+  'detail-hide'() {
+    ui.hideDetailAmount = !ui.hideDetailAmount;
+    if (ui.view === 'movimientos' && desktopSplit.matches && !ui.txDetailId && !ui.trDetailId) {
+      const box = $('#tx-list');
+      if (box) box.innerHTML = txListHtml();
+      return;
+    }
+    render();
+  },
   edit(el) { openTxDialog(S.transactions.find((t) => t.id === el.dataset.id)); },
   close() { $('#dialog').close(); },
   'tx-del': (el) => deleteTransaction(el.dataset.id || el.closest('form')?.dataset.id),
@@ -2974,7 +3389,15 @@ const actions = {
     else toast(T.saved(saved.length), { action: { label: T.undo, run: () => undoSaved(saved) } });
     warnOverLimit(saved.map((tx) => tx.accountId));
   },
-  'filter-cat'(el) { if (!S.categories.expense.includes(el.dataset.cat)) return; ui.filters = { ...emptyFilters(), type: 'expense', category: el.dataset.cat, month: today().slice(0, 7) }; ui.view = 'movimientos'; render(); scrollTo(0, 0); },
+  'filter-cat'(el) {
+    if (!S.categories.expense.includes(el.dataset.cat)) return;
+    const month = ui.summaryMode === 'month' ? (ui.summaryMonth || today().slice(0, 7)) : '';
+    ui.filters = { ...emptyFilters(), type: 'expense', category: el.dataset.cat, month };
+    ui.view = 'movimientos';
+    ui.txLimit = 80;
+    render();
+    scrollTo(0, 0);
+  },
   import() { $('#csv-file').click(); },
   async logout() { await api('/api/session/logout', { method: 'POST' }); location.reload(); },
   async demo() { await api('/api/demo', { method: 'POST' }); await reload(); toast(T.demoLoaded); },
@@ -3080,11 +3503,13 @@ const actions = {
       <label>Fecha de devolución<input type="date" name="date" value="${today()}" min="${esc(tx.date)}" max="${today()}" required></label></div>`, 'Guardar devolución');
   },
   'credit-movement'(el) {
-    $('#dialog').close();
-    ui.view = 'movimientos';
+    if ($('#dialog').open) $('#dialog').close();
+    ui.returnToCardId = ui.creditCardId;
+    ui.creditCardId = null;
     ui.txDetailId = el.dataset.kind === 'tx' ? el.dataset.id : null;
     ui.trDetailId = el.dataset.kind === 'transfer' ? el.dataset.id : null;
     render();
+    scrollTo(0, 0);
   },
   'credit-edit': (el) => openCreditEditor(accountById(el.dataset.id)),
   'credit-statement': (el) => openCreditStatement(accountById(el.dataset.id), el.dataset.fresh === 'true', el.dataset.cut),
@@ -3501,6 +3926,7 @@ function saveDraft() {
 }
 try { ui.captureText = localStorage.getItem(DRAFT_KEY) || ''; } catch { /* sin almacenamiento */ }
 
+let searchTimer = 0;
 document.addEventListener('input', (e) => {
   const t = e.target;
   if (t.matches('[data-grouped-amount]')) syncGroupedAmount(t);
@@ -3509,7 +3935,18 @@ document.addEventListener('input', (e) => {
     if (message) (message.amounts ||= {})[t.dataset.index] = amountNumber(t.value);
   }
   if (t.id === 'capture') { ui.captureText = t.value; saveDraft(); setCaptureError(''); }
-  if (t.id === 'q') { ui.filters.q = t.value; $('#tx-list').innerHTML = txListHtml(); }
+  if (t.id === 'q') {
+    ui.filters.q = t.value;
+    ui.txLimit = 80;
+    const clearBtn = $('#q-clear');
+    if (clearBtn) clearBtn.hidden = !t.value;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      const box = $('#tx-list');
+      if (box) box.innerHTML = txListHtml();
+      syncUrlState(true);
+    }, 120);
+  }
   if (t.id === 'more-q') filterMore(t.value);
   if (t.form?.dataset.form === 'plan') updatePlanSave(t.form);
   if (t.id === 'option-search') renderOptions(t.value);
@@ -3632,7 +4069,37 @@ document.addEventListener('change', (e) => {
 });
 
 document.addEventListener('keydown', (e) => {
-  if (e.target.id === 'capture' && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); run(() => analyze('manual')); }
+  if (e.target.id === 'capture' && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); run(() => analyze('manual')); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    if (!S || sharedCode) return;
+    e.preventDefault();
+    openCapture();
+    return;
+  }
+  if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    const tag = document.activeElement?.tagName;
+    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) || document.activeElement?.isContentEditable) return;
+    const q = $('#q') || $('#more-q');
+    if (q && !$('#dialog')?.open) {
+      e.preventDefault();
+      q.focus();
+    }
+  }
+});
+
+window.addEventListener('popstate', () => {
+  if (!S || sharedCode) return;
+  const openDialogs = [...document.querySelectorAll('dialog[open]')];
+  if (openDialogs.length) {
+    openDialogs.at(-1).close();
+  }
+  syncingUrl = true;
+  try {
+    applyUrlState();
+    render();
+  } finally {
+    syncingUrl = false;
+  }
 });
 
 // Deslizar a la izquierda un movimiento lo elimina; el aviso permite deshacerlo
@@ -3756,6 +4223,7 @@ async function start() {
     render();
     return;
   }
+  applyUrlState();
   await reload();
   if (params.get('accion') === 'nuevo') openRegister();
 }
