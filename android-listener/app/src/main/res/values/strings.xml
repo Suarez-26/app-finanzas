@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">Bolsillo Listener</string>
+    <string name="listener_service_name">Bolsillo · Lector bancario</string>
+    <string name="btn_enable_permission">Activar permiso de notificaciones</string>
+    <string name="hint_server_url">URL base de Bolsillo (ej. https://tu-app.com)</string>
+    <string name="hint_token">Token Bearer (desde Más → Ajustes → Automatizaciones)</string>
+    <string name="btn_save">Guardar</string>
+    <string name="btn_test">Probar conexión</string>
+    <string name="label_banks">Apps y bancos permitidos</string>
+    <string name="label_logs">Últimos envíos</string>
+</resources>
