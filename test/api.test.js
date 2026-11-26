@@ -1205,3 +1205,96 @@ test('corregir el día de corte el mismo día no deja grabado un corte intermedi
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('notificaciones Android: detección por título/paquete, deduplicación en /api/ingest y probador /api/ingest/test', { timeout: 25000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'finanzas-ingest-dedup-'));
+  let app;
+  try {
+    app = await launch(root);
+    const nequi = await app.call('/api/accounts', { name: 'Nequi', type: 'banco', currency: 'COP', balance: 200000 });
+    const { token } = await app.call('/api/settings/token');
+    const authHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` };
+
+    // 1. Probador interactivo (/api/ingest/test): detecta movimiento sin guardar en DB e ignora OTP
+    const previewPay = await app.call('/api/ingest/test', {
+      title: 'Nequi',
+      text: 'Pagaste $24.500 en Farmatodo. Tu saldo disponible es $175.500.',
+    });
+    assert.equal(previewPay.ok, true);
+    assert.equal(previewPay.ignored, false);
+    assert.equal(previewPay.items.length, 1);
+    assert.equal(previewPay.items[0].amount, 24500);
+    assert.equal(previewPay.items[0].accountId, nequi.id);
+    assert.equal(previewPay.items[0].accountName, 'Nequi');
+    assert.equal(previewPay.items[0].description, 'Farmatodo');
+
+    const previewOtp = await app.call('/api/ingest/test', {
+      title: 'Bancolombia',
+      text: 'Tu clave dinámica para validar la operación es 492817. No la compartas.',
+    });
+    assert.equal(previewOtp.ok, true);
+    assert.equal(previewOtp.ignored, true);
+    assert.equal(previewOtp.items.length, 0);
+
+    // Verifica que /api/ingest/test no haya guardado nada
+    assert.equal((await app.call('/api/state')).transactions.length, 0);
+
+    // 2. Ingesta real con detección por paquete Android y deduplicación anti-doble cobro (Push + SMS + reintento notificationId)
+    const pushRes = await fetch(app.url + '/api/ingest', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        source: 'notificacion',
+        app: 'com.nequi.MobileApp',
+        title: '',
+        text: 'Pagaste $24.500 en Farmatodo.',
+        notificationId: 'notif-101',
+      }),
+    });
+    assert.equal(pushRes.status, 200);
+    const pushBody = await pushRes.json();
+    assert.equal(pushBody.count, 1);
+    assert.equal(pushBody.items[0].accountId, nequi.id);
+    assert.equal(pushBody.items[0].description, 'Farmatodo');
+
+    // Reintento offline con el mismo notificationId
+    const retryRes = await fetch(app.url + '/api/ingest', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        source: 'notificacion',
+        app: 'com.nequi.MobileApp',
+        title: 'Nequi',
+        text: 'Pagaste $24.500 en Farmatodo.',
+        notificationId: 'notif-101',
+      }),
+    });
+    assert.equal(retryRes.status, 200);
+    const retryBody = await retryRes.json();
+    assert.equal(retryBody.count, 0);
+    assert.equal(retryBody.duplicate, true);
+
+    // Llega el SMS segundos después por el mismo pago (distinto notificationId, misma huella semántica)
+    const smsRes = await fetch(app.url + '/api/ingest', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        source: 'notificacion',
+        title: '85540',
+        text: 'Nequi: Pagaste $24.500 en Farmatodo.',
+        notificationId: 'sms-102',
+      }),
+    });
+    assert.equal(smsRes.status, 200);
+    const smsBody = await smsRes.json();
+    assert.equal(smsBody.count, 0);
+    assert.equal(smsBody.duplicate, true);
+
+    const stateAfter = await app.call('/api/state');
+    assert.equal(stateAfter.transactions.length, 1);
+    assert.equal(stateAfter.accounts.find((a) => a.id === nequi.id).balance, 175500);
+  } finally {
+    if (app) await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

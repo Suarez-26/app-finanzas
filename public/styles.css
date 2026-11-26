@@ -1381,3 +1381,32 @@ code { padding: 2px 6px; overflow-wrap: anywhere; }
     top: 24px;
   }
 }
+
+/* ---------- Probador de notificaciones bancarias en Ajustes ---------- */
+.ingest-tester {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+  display: grid;
+  gap: 10px;
+}
+.ingest-tester h3 {
+  margin: 0;
+}
+.ingest-samples {
+  margin-top: 0;
+}
+.ingest-result {
+  display: grid;
+  gap: 8px;
+}
+.ingest-result[hidden] {
+  display: none;
+}
+.ingest-item {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}

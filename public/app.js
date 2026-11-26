@@ -1789,10 +1789,9 @@ function viewAjustes() {
         <label>Dirección de entrada<input readonly value="${esc(origin)}/api/ingest" data-select-on-focus></label>
         <label>Token secreto<span class="row nowrap token-row"><input readonly id="token" type="password" value="${MASKED_TOKEN}"><button type="button" class="btn small" data-action="token-show" aria-pressed="false">${ico('eye')} Ver</button><button type="button" class="btn small" data-action="token-copy">${ico('copy')} Copiar</button></span></label>
       </div>
-      <details><summary>Android: notificaciones bancarias</summary><ol>
-        <li>Instala una app de automatización como MacroDroid o Tasker.</li>
-        <li>Crea una regla con disparador «Notificación recibida» de la app de tu banco.</li>
-        <li>Acción «Petición HTTP POST» a la dirección de entrada, con la cabecera <code>Authorization: Bearer TU_TOKEN</code>.</li>
+      <details><summary>Android: notificaciones bancarias (App nativa o MacroDroid)</summary><ol>
+        <li><strong>App nativa de Bolsillo (recomendada):</strong> abre el proyecto <code>android-listener/</code> en Android Studio o genera el APK con <code>gradle wrapper &amp;&amp; ./gradlew assembleDebug</code>, instálalo en tu celular, pega la dirección de entrada y tu token, y activa el acceso a notificaciones.</li>
+        <li><strong>Alternativa con MacroDroid / Tasker:</strong> crea una regla con disparador «Notificación recibida» de tu banco y acción «HTTP POST» a la dirección de entrada con cabecera <code>Authorization: Bearer TU_TOKEN</code>.</li>
         <li>Cuerpo JSON: <code>{"source":"notificacion","title":"[título]","text":"[texto de la notificación]"}</code>.</li>
       </ol></details>
       <details><summary>Apple Shortcuts (Atajos)</summary><ol>
@@ -1807,6 +1806,26 @@ function viewAjustes() {
         <li>Define <code>WHATSAPP_TOKEN</code>, <code>WHATSAPP_PHONE_ID</code>, <code>WHATSAPP_APP_SECRET</code> y <code>WHATSAPP_ALLOWED_NUMBERS</code> en <code>.env</code>.</li>
         <li>Escribe «almuerzo 20 mil y taxi 12 mil» para registrar, o «? cuánto gasté este mes» para consultar.</li>
       </ol></details>
+      <div class="ingest-tester">
+        <h3>Probar lector de notificaciones</h3>
+        <p class="small muted">Simula una notificación de tu banco sin guardar ningún movimiento real.</p>
+        <div class="chips ingest-samples">
+          <button type="button" class="capture-hint" data-action="ingest-sample" data-title="Nequi" data-text="Pagaste $24.500 en Farmatodo. Tu saldo disponible es $180.000.">Ejemplo Nequi</button>
+          <button type="button" class="capture-hint" data-action="ingest-sample" data-title="Bancolombia" data-text="Bancolombia: Compraste $48.900 en D1 con tu T.Cred *1234 a 1 cuota.">Ejemplo Bancolombia</button>
+          <button type="button" class="capture-hint" data-action="ingest-sample" data-title="Bancolombia" data-text="Tu clave dinámica para validar la operación es 492817. No la compartas.">Ejemplo código OTP</button>
+        </div>
+        <form class="stack" data-form="ingest-test" id="ingest-test-form">
+          <div class="fields">
+            <label>Título / App del banco<input name="title" placeholder="Ej. Nequi, Bancolombia, Daviplata" maxlength="80"></label>
+            <label class="full-field">Texto de la notificación<textarea name="text" rows="2" placeholder="Pega aquí el texto del SMS o notificación bancaria…" required></textarea></label>
+          </div>
+          <p class="form-error" role="alert"></p>
+          <div class="row between">
+            <button type="submit" class="btn small primary">${ico('spark')} Probar detección</button>
+          </div>
+        </form>
+        <div id="ingest-test-out" class="ingest-result" role="status" hidden></div>
+      </div>
       <div class="row section-buttons"><button class="btn small" data-action="token-regen">${ico('refresh')} Generar token nuevo</button></div>`, '')}
     ${section('ajustes-datos', 'database', 'Datos y respaldo', `
       ${S.storage?.nearLimit === true ? `<p class="inline-alert warn" role="status">${ico('warning')}<span>El almacenamiento en la nube está cerca de su límite${Number.isFinite(S.storage.ratio) ? ` (${Math.round(S.storage.ratio * 100)} %)` : ''}. Descarga un respaldo y elimina datos antiguos si lo necesitas.</span></p>` : ''}
@@ -3020,6 +3039,13 @@ const actions = {
     if (!el.dataset.section) $('#main').focus({ preventScroll: true });
   },
   'go-more'() { actions.go({ dataset: { view: 'mas' } }); },
+  'ingest-sample'(el) {
+    const form = $('#ingest-test-form');
+    if (!form) return;
+    form.elements.title.value = el.dataset.title || '';
+    form.elements.text.value = el.dataset.text || '';
+    form.requestSubmit();
+  },
   'assistant-open': openAssistantDrawer,
   'assistant-close'() { $('#assistant-drawer')?.close(); },
   'summary-month-step'(el) {
@@ -3852,6 +3878,45 @@ const forms = {
   async convert(data) {
     const out = await api(`/api/convert?amount=${encodeURIComponent(data.amount)}&from=${data.from}`);
     $('#convert-out').textContent = `${money(out.amount, out.from)} = ${money(out.result, out.to)}${out.live ? '' : ' · con tasa de referencia'}`;
+  },
+  async 'ingest-test'(data, form) {
+    const btn = $('button[type="submit"]', form);
+    const outBox = $('#ingest-test-out');
+    if (!outBox) return;
+    btn.disabled = true;
+    btn.classList.add('is-busy');
+    try {
+      const res = await api('/api/ingest/test', { method: 'POST', body: { title: data.title, text: data.text } });
+      outBox.hidden = false;
+      if (res.ignored || !res.items?.length) {
+        outBox.innerHTML = `<p class="inline-note">${ico('info')}<span><strong>Notificación ignorada:</strong> No informa un movimiento real de dinero (código OTP, publicidad o alerta informativa).</span></p>`;
+        return;
+      }
+      outBox.innerHTML = res.items.map((item) => {
+        const isInc = item.type === 'income';
+        const isPay = item.creditAction === 'payment';
+        const isTransfer = item.type === 'transfer' && !isPay;
+        const kindLabel = isPay ? 'Abono a tarjeta' : isTransfer ? 'Transferencia' : isInc ? 'Ingreso' : 'Gasto';
+        const accountLabel = (isPay || isTransfer)
+          ? `${item.fromAccountName || 'Cuenta predeterminada'} → ${item.toAccountName || 'Destino'}`
+          : (item.accountName || 'Sin cuenta');
+        return `<div class="ingest-item">
+          <div class="row between">
+            <strong>${esc(item.description || kindLabel)}</strong>
+            <strong class="num ${isInc ? 'pos' : isPay || isTransfer ? '' : 'out'}">${isInc ? '+' : isPay || isTransfer ? '' : '−'} ${safeMoney(item.amount, item.currency)}</strong>
+          </div>
+          <div class="chips">
+            <span class="chip">${esc(kindLabel)}</span>
+            ${item.category ? `<span class="chip">${esc(item.category)}</span>` : ''}
+            <span class="chip">${esc(accountLabel)}</span>
+            ${item.installments > 1 ? `<span class="chip">${T.plural(item.installments, 'cuota', 'cuotas')}</span>` : ''}
+          </div>
+        </div>`;
+      }).join('');
+    } finally {
+      btn.disabled = false;
+      btn.classList.remove('is-busy');
+    }
   },
 };
 

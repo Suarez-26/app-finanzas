@@ -109,3 +109,39 @@ test('rechaza fechas inexistentes sin rollover de calendario y mitiga ReDoS', ()
   assert.equal(payRes[0].type, 'expense');
   assert.ok(performance.now() - t0 < 1000, 'El parser tardó demasiado ante entrada repetitiva');
 });
+
+test('notificaciones detectan cuenta o tarjeta por título y paquete Android sin ensuciar la descripción', () => {
+  const accounts = [
+    { id: 'efectivo', name: 'Efectivo', type: 'efectivo', currency: 'COP' },
+    { id: 'nequi', name: 'Nequi', type: 'banco', currency: 'COP' },
+    { id: 'davi', name: 'Daviplata', type: 'banco', currency: 'COP' },
+    { id: 'visa', name: 'Visa', issuer: 'Bancolombia', type: 'credito', last4: '1234', currency: 'COP' },
+    { id: 'mc', name: 'Mastercard', issuer: 'Davivienda', type: 'credito', last4: '9988', currency: 'COP' },
+    { id: 'nu', name: 'Moradita', issuer: 'Nu', type: 'credito', last4: '7744', currency: 'COP' },
+  ];
+
+  const nequiExpense = parseText('Pagaste $24.500 en Farmatodo. Tu saldo disponible es $180.000.', {
+    today, bank: true, title: 'Nequi', packageName: 'com.nequi.MobileApp', accounts,
+  });
+  assert.deepEqual([nequiExpense[0].type, nequiExpense[0].amount, nequiExpense[0].accountId, nequiExpense[0].description],
+    ['expense', 24500, 'nequi', 'Farmatodo']);
+
+  const pkgOnly = parseText('Pagaste $15.000 en Cafetería Central.', {
+    today, bank: true, title: '', packageName: 'com.davivienda.daviplataapp', accounts,
+  });
+  assert.equal(pkgOnly[0].accountId, 'davi');
+
+  const cardByIssuerTitle = parseText('Compraste $48.900 en D1 con tu T.Cred', {
+    today, bank: true, title: 'Davivienda', packageName: 'com.davivienda.daviviendaapp', accounts,
+  });
+  assert.deepEqual([cardByIssuerTitle[0].creditAction, cardByIssuerTitle[0].accountId, cardByIssuerTitle[0].description],
+    ['purchase', 'mc', 'D1']);
+
+  const cardByPkgWithoutMarker = parseText('Compra aprobada por $62.000 en Crepes & Waffles.', {
+    today, bank: true, title: 'Nu', packageName: 'com.nu.production', accounts,
+  });
+  assert.deepEqual([cardByPkgWithoutMarker[0].creditAction, cardByPkgWithoutMarker[0].accountId, cardByPkgWithoutMarker[0].description],
+    ['purchase', 'nu', 'Crepes & Waffles']);
+
+  assert.deepEqual(parseText('Tu saldo disponible es $180.000.', { today, bank: true, title: 'Nequi', accounts }), []);
+});

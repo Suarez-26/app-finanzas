@@ -22,6 +22,7 @@ import { loadDemoData } from './lib/demo.js';
 // public/plan-periods.js se conserva intacto en public/ como módulo compartido entre cliente y servidor.
 import { PLAN_PERIODS, periodBounds } from './public/plan-periods.js';
 import { creditStatus, debtAtCut } from './lib/credit.js';
+import { applyNotificationAccountFallback, createIngestDedupCache } from './lib/ingest-notifications.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 try { process.loadEnvFile(path.join(ROOT, '.env')); } catch { /* .env es opcional */ }
@@ -1592,9 +1593,46 @@ async function api(req, res, url) {
   }
 
   if (p === '/api/demo' && M === 'POST') { await loadDemo(); return send(res, 200, { ok: true }); }
+  if (p === '/api/ingest/test' && M === 'POST') {
+    const b = await readJson(req);
+    const title = typeof b.title === 'string' ? b.title.trim().slice(0, 120) : '';
+    const rawText = typeof b.text === 'string' ? b.text.trim().slice(0, 1800) : '';
+    const appPkg = typeof (b.packageName || b.app) === 'string' ? String(b.packageName || b.app).trim().slice(0, 120) : '';
+    if (!title && !rawText) throw httpError(400, 'Escribe un título o texto de notificación para probar');
+    const text = (rawText || title).slice(0, 2000);
+    const categories = allCategories();
+    const out = await parseWithAI(text, {
+      baseCurrency: db.settings.baseCurrency, mode: 'bank', title, packageName: appPkg, accounts: db.accounts, categories,
+    });
+    const resolved = applyNotificationAccountFallback(out.items, { title, app: appPkg, accounts: db.accounts });
+    const items = resolved.map((it) => {
+      if (it.creditAction === 'payment') {
+        const fromAcc = db.accounts.find((a) => a.id === it.fromAccountId);
+        const toAcc = db.accounts.find((a) => a.id === it.toAccountId);
+        return {
+          ...it,
+          fromAccountName: fromAcc?.name || 'Cuenta predeterminada',
+          toAccountName: toAcc?.name || 'Tarjeta por elegir',
+        };
+      }
+      if (it.type === 'transfer') {
+        const fromAcc = db.accounts.find((a) => a.id === it.fromAccountId);
+        const toAcc = db.accounts.find((a) => a.id === it.toAccountId);
+        return { ...it, fromAccountName: fromAcc?.name || '', toAccountName: toAcc?.name || it.toAccountName || '' };
+      }
+      const acc = db.accounts.find((a) => a.id === (it.accountId || (it.creditAction ? '' : db.settings.defaultAccountId)));
+      return {
+        ...it,
+        accountName: acc?.name || (it.creditAction === 'purchase' ? 'Tarjeta por identificar' : 'Sin cuenta'),
+        currency: it.currency || acc?.currency || db.settings.baseCurrency,
+      };
+    });
+    return send(res, 200, { ok: true, engine: out.engine, ignored: items.length === 0, items });
+  }
   if (p === '/api/reset' && M === 'POST') {
     deletedMovements.clear();
     chatDrafts.clear();
+    seenIngestNotifications.clear();
     const settings = { ...db.settings, defaultAccountId: 'efectivo' };
     db = { ...freshDb(), settings };
     db.accounts[0].currency = settings.baseCurrency;
@@ -1608,7 +1646,17 @@ async function api(req, res, url) {
 // ---------- WhatsApp (Meta Cloud API) ----------
 
 const seenWhatsappIds = createDedupCache({ ttlMs: 24 * 60 * 60 * 1000, maxEntries: 2000 });
+const seenIngestNotifications = createIngestDedupCache({ ttlMs: 120_000, maxEntries: 500 });
 const rateLimiter = createRateLimiter({ maxEntries: 2000 });
+
+function buildIngestText(title, text) {
+  const t = String(title || '').trim();
+  const body = String(text || '').trim();
+  if (!t) return body.slice(0, 2000);
+  if (!body) return t.slice(0, 2000);
+  if (norm(body).includes(norm(t))) return body.slice(0, 2000);
+  return `${t}: ${body}`.slice(0, 2000);
+}
 
 async function whatsapp(req, res, url, clientIp) {
   const secret = process.env.WHATSAPP_APP_SECRET;
@@ -1761,15 +1809,34 @@ const server = http.createServer({ requestTimeout: 30000 }, async (req, res) => 
           b = { text: raw };
         }
         const source = ['notificacion', 'atajo', 'whatsapp'].includes(b.source) ? b.source : 'atajo';
-        const text = [b.title, b.text].filter(Boolean).join(': ').slice(0, 2000);
+        const title = typeof b.title === 'string' ? b.title.trim().slice(0, 120) : '';
+        const rawText = typeof b.text === 'string' ? b.text.trim().slice(0, 1800) : '';
+        const appPkg = typeof (b.packageName || b.app) === 'string' ? String(b.packageName || b.app).trim().slice(0, 120) : '';
+        const notificationId = typeof (b.notificationId || b.id) === 'string' ? String(b.notificationId || b.id).trim().slice(0, 160) : '';
+        const mode = source === 'notificacion' ? 'bank' : 'text';
+        const text = mode === 'bank' ? (rawText || title).slice(0, 2000) : buildIngestText(title, rawText);
         if (!text.trim()) throw httpError(400, 'Falta el campo text');
         if (ratesService.needsPrewarm()) await ensureRates();
         const snap = await operation(() => structuredClone(db));
-        const mode = source === 'notificacion' ? 'bank' : 'text';
         const { items } = await parseWithAI(text, {
-          baseCurrency: snap.settings.baseCurrency, mode, accounts: snap.accounts, categories: allCategories(snap),
+          baseCurrency: snap.settings.baseCurrency, mode, title, packageName: appPkg, accounts: snap.accounts, categories: allCategories(snap),
         });
-        const out = await operation(() => commitIngest(items, source, mode));
+        let finalItems = items;
+        if (mode === 'bank') {
+          const resolved = applyNotificationAccountFallback(items, { title, app: appPkg, accounts: snap.accounts });
+          const { fresh, duplicateCount } = seenIngestNotifications.filterDuplicates(resolved, {
+            baseCurrency: snap.settings.baseCurrency,
+            notificationId,
+          });
+          if (!fresh.length && duplicateCount > 0) {
+            return send(res, 200, { ok: true, count: 0, duplicate: true, message: 'Notificación duplicada omitida.', items: [] });
+          }
+          finalItems = fresh;
+        }
+        const out = await operation(() => commitIngest(finalItems, source, mode));
+        if (mode === 'bank' && out.saved.length) {
+          seenIngestNotifications.remember(finalItems, { baseCurrency: snap.settings.baseCurrency, notificationId });
+        }
         return send(res, 200, { ok: true, count: out.saved.length, message: out.message, items: out.saved });
       }
       if (url.pathname === '/api/parse' && req.method === 'POST') {
