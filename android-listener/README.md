@@ -4,7 +4,8 @@ App ligera en Kotlin para Android (`NotificationListenerService` + `WorkManager`
 
 ## Características incluidas
 
-1. **Lista blanca de apps bancarias:** solo procesa paquetes seleccionados en la pantalla principal (evita leer chats personales u otras apps).
+1. **Lista blanca de apps bancarias:** solo procesa paquetes seleccionados en la pantalla principal. Las apps de mensajes SMS (Google, Samsung, Xiaomi) vienen **desactivadas**: muestran también chats personales y códigos de verificación de cualquier servicio, así que actívalas solo si tu banco te avisa por SMS.
+   - Una notificación sin ninguna cifra (códigos, avisos de inicio de sesión, chats) se descarta en el celular: no se envía al servidor ni se guarda su texto en el registro. El servidor tampoco envía a la IA un aviso sin cifra.
 2. **Cola offline con reintento (`WorkManager`):** si pagas sin señal o con datos lentos, Android guarda la notificación y la reintenta automáticamente al recuperar internet.
 3. **Deduplicación y detección automática de cuenta:** envía `app`, `title`, `text` y `notificationId` para que el backend identifique la cuenta/tarjeta (por título o paquete) y evite dobles registros si llega Push + SMS del mismo pago.
 4. **Prueba de conexión integrada:** el botón **Probar conexión** envía una clave dinámica simulada para verificar URL y token sin crear movimientos reales en tu presupuesto.

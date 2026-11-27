@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings
+import android.service.notification.NotificationListenerService
 import android.text.TextUtils
 import android.widget.Button
 import android.widget.CheckBox
@@ -14,6 +15,7 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -27,6 +29,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tokenInput: EditText
     private lateinit var banksContainer: LinearLayout
     private lateinit var logsText: TextView
+    private lateinit var seenPackagesText: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -37,6 +40,7 @@ class MainActivity : AppCompatActivity() {
         tokenInput = findViewById(R.id.et_token)
         banksContainer = findViewById(R.id.ll_banks)
         logsText = findViewById(R.id.tv_logs)
+        seenPackagesText = findViewById(R.id.tv_seen_packages)
 
         urlInput.setText(Prefs.getServerUrl(this))
         tokenInput.setText(Prefs.getToken(this))
@@ -45,16 +49,25 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         }
 
+        findViewById<Button>(R.id.btn_reconnect).setOnClickListener {
+            requestServiceRebind()
+            Toast.makeText(
+                this,
+                "Reconexión solicitada. Si sigue desconectado, apaga y vuelve a encender el permiso.",
+                Toast.LENGTH_LONG,
+            ).show()
+            lifecycleScope.launch {
+                delay(1500)
+                refreshStatusAndLogs()
+            }
+        }
+
         findViewById<Button>(R.id.btn_save).setOnClickListener {
-            Prefs.saveConnection(this, urlInput.text.toString(), tokenInput.text.toString())
-            urlInput.setText(Prefs.getServerUrl(this))
-            Toast.makeText(this, "Configuración guardada", Toast.LENGTH_SHORT).show()
+            if (saveConnectionIfSecure()) Toast.makeText(this, "Configuración guardada", Toast.LENGTH_SHORT).show()
         }
 
         findViewById<Button>(R.id.btn_test_connection).setOnClickListener {
-            Prefs.saveConnection(this, urlInput.text.toString(), tokenInput.text.toString())
-            urlInput.setText(Prefs.getServerUrl(this))
-            sendTestPing()
+            if (saveConnectionIfSecure()) sendTestPing()
         }
 
         renderBankCheckboxes()
@@ -62,13 +75,42 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (isNotificationAccessEnabled() && !BankNotificationListenerService.isConnected) {
+            requestServiceRebind()
+        }
+        refreshStatusAndLogs()
+    }
+
+    private fun refreshStatusAndLogs() {
         val granted = isNotificationAccessEnabled()
-        statusText.text = if (granted) {
-            "Permiso de lector activo ✓"
-        } else {
-            "Permiso desactivado — toca «Activar permiso»"
+        val connected = BankNotificationListenerService.isConnected
+        statusText.text = when {
+            !granted -> "Permiso desactivado — toca «Activar permiso»"
+            connected -> "Permiso activo · Servicio conectado ✓"
+            else -> "Permiso activo · Servicio desconectado — toca «Reconectar servicio» o apaga y vuelve a prender el permiso en Android"
         }
         logsText.text = Prefs.getFormattedLogs(this)
+        seenPackagesText.text = Prefs.getFormattedSeenPackages(this)
+    }
+
+    /** Guarda la conexión solo si la dirección usa HTTPS: Android bloquea HTTP y el token viajaría sin cifrar. */
+    private fun saveConnectionIfSecure(): Boolean {
+        val url = Prefs.normalizeServerUrl(urlInput.text.toString())
+        if (url.isNotBlank() && !Prefs.isSecureServerUrl(url)) {
+            urlInput.error = "Usa una dirección https://"
+            Toast.makeText(this, "La dirección debe empezar por https://", Toast.LENGTH_LONG).show()
+            return false
+        }
+        Prefs.saveConnection(this, url, tokenInput.text.toString())
+        urlInput.setText(Prefs.getServerUrl(this))
+        return true
+    }
+
+    private fun requestServiceRebind() {
+        runCatching {
+            val cn = ComponentName(this, BankNotificationListenerService::class.java)
+            NotificationListenerService.requestRebind(cn)
+        }
     }
 
     private fun renderBankCheckboxes() {
@@ -76,7 +118,8 @@ class MainActivity : AppCompatActivity() {
         val enabled = Prefs.getEnabledPackages(this)
         Prefs.SUPPORTED_BANKS.forEach { bank ->
             val cb = CheckBox(this).apply {
-                text = "${bank.label} (${bank.packageName})"
+                val smsNote = if (bank.packageName in Prefs.OPT_IN_PACKAGES) " · actívala solo si tu banco te avisa por SMS" else ""
+                text = "${bank.label} (${bank.packageName})$smsNote"
                 isChecked = enabled.contains(bank.packageName)
                 setOnCheckedChangeListener { _, isChecked ->
                     Prefs.setPackageEnabled(this@MainActivity, bank.packageName, isChecked)
@@ -159,7 +202,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 Toast.makeText(this@MainActivity, resultMsg, Toast.LENGTH_LONG).show()
                 Prefs.appendLog(this@MainActivity, "Prueba de conexión", resultMsg)
-                logsText.text = Prefs.getFormattedLogs(this@MainActivity)
+                refreshStatusAndLogs()
             } finally {
                 testButton.isEnabled = true
                 testButton.setText(R.string.btn_test)

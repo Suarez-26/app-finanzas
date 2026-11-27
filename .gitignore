@@ -4,3 +4,6 @@ data/
 .env.*
 !.env.example
 .claude/
+# Configuración local de Android Studio / IntelliJ y cachés de compilación de Kotlin
+.idea/
+.kotlin/
