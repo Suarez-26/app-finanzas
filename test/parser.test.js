@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseText } from '../lib/parser.js';
+import { parseText, hasMoneyAmount } from '../lib/parser.js';
+import { applyNotificationAccountFallback, createIngestDedupCache, matchRecurringPayment } from '../lib/ingest-notifications.js';
 
 const today = new Date(2026, 10, 11); // miércoles 11 de noviembre de 2026
 const p = (t, o = {}) => parseText(t, { today, ...o });
@@ -131,6 +132,11 @@ test('notificaciones detectan cuenta o tarjeta por título y paquete Android sin
   });
   assert.equal(pkgOnly[0].accountId, 'davi');
 
+  const miBancolombiaPkg = parseText('Pagaste $30.000 en D1 con tu T.Cred', {
+    today, bank: true, title: '', packageName: 'com.bancolombia.apppersonas', accounts,
+  });
+  assert.equal(miBancolombiaPkg[0].accountId, 'visa');
+
   const cardByIssuerTitle = parseText('Compraste $48.900 en D1 con tu T.Cred', {
     today, bank: true, title: 'Davivienda', packageName: 'com.davivienda.daviviendaapp', accounts,
   });
@@ -144,4 +150,89 @@ test('notificaciones detectan cuenta o tarjeta por título y paquete Android sin
     ['purchase', 'nu', 'Crepes & Waffles']);
 
   assert.deepEqual(parseText('Tu saldo disponible es $180.000.', { today, bank: true, title: 'Nequi', accounts }), []);
+});
+
+test('la app del banco no lleva a la tarjeta los ingresos, transferencias, retiros ni pagos de facturas', () => {
+  // La persona tiene una cuenta de ahorros con otro nombre y una tarjeta emitida por Bancolombia
+  const accounts = [
+    { id: 'efectivo', name: 'Efectivo', type: 'efectivo', currency: 'COP' },
+    { id: 'ahorros', name: 'Ahorros', type: 'banco', currency: 'COP' },
+    { id: 'visa', name: 'Visa', issuer: 'Bancolombia', type: 'credito', currency: 'COP' },
+  ];
+  const opts = { today, bank: true, title: 'Bancolombia', packageName: 'com.bancolombia.aplicacionmovil', accounts };
+  const read = (text) => {
+    const [item] = applyNotificationAccountFallback(parseText(text, opts), { title: opts.title, app: opts.packageName, accounts });
+    return [item.type, item.amount, item.creditAction || '', item.accountId || ''];
+  };
+  assert.deepEqual(read('Transferiste $100.000 a la cuenta de Juan Perez'), ['expense', 100000, '', '']);
+  assert.deepEqual(read('Retiraste $200.000 en cajero'), ['expense', 200000, '', '']);
+  assert.deepEqual(read('Pagaste $85.000 de factura EPM desde tu cuenta de ahorros'), ['expense', 85000, '', 'ahorros']);
+  assert.deepEqual(read('Recibiste $1.200.000 de NOMINA EMPRESA'), ['income', 1200000, '', '']);
+  // Una compra explícita sí se deduce como compra con la tarjeta de ese banco
+  assert.deepEqual(read('Compraste $50.000 en EXITO'), ['expense', 50000, 'purchase', 'visa']);
+});
+
+test('los avisos sin cifra no cuentan como movimientos de dinero', () => {
+  assert.equal(hasMoneyAmount('Tu clave dinámica para validar la operación es 492817. No la compartas.'), false);
+  assert.equal(hasMoneyAmount('Hola, ¿nos vemos a las 7?'), false);
+  for (const text of ['Pagaste $24.500 en Farmatodo', 'Compra por COP 45.900', 'Recibiste 1.200.000', 'almuerzo 20 mil']) {
+    assert.equal(hasMoneyAmount(text), true, text);
+  }
+});
+
+test('la deduplicación separa el mismo pago avisado dos veces de dos compras iguales', () => {
+  const cache = createIngestDedupCache({ ttlMs: 120_000 });
+  const item = { type: 'expense', amount: 5000, currency: 'COP', accountId: 'nequi', description: 'Juan Valdez' };
+  const nequi = 'com.nequi.mobileapp';
+  cache.remember([item], { notificationId: '0|com.nequi.mobileapp|7|null|10123|1000', app: nequi });
+  // Otra notificación de la misma app: es una segunda compra real
+  assert.equal(cache.filterDuplicates([item], { notificationId: '0|com.nequi.mobileapp|8|null|10123|2000', app: nequi }).fresh.length, 1);
+  // Actualización del mismo aviso (misma clave de Android, otra hora de publicación)
+  assert.equal(cache.filterDuplicates([item], { notificationId: '0|com.nequi.mobileapp|7|null|10123|3000', app: nequi }).fresh.length, 0);
+  // El SMS del mismo pago llega desde otra app
+  assert.equal(cache.filterDuplicates([item], { notificationId: 'sms-1', app: 'com.google.android.apps.messaging' }).fresh.length, 0);
+});
+
+test('un aviso bancario se vincula solo con un recurrente pendiente e inequívoco', () => {
+  const rules = [
+    { id: 'arriendo', active: true, type: 'expense', description: 'Arriendo', amount: 1200000, currency: 'COP', nextDate: '2026-11-05' },
+    { id: 'luz', active: true, type: 'expense', description: 'Recibo de luz', amount: 90000, currency: 'COP', nextDate: '2026-11-10' },
+    { id: 'netflix', active: true, type: 'expense', description: 'Netflix', amount: 45900, currency: 'COP', nextDate: '2026-11-20' },
+    { id: 'gym', active: false, type: 'expense', description: 'Gimnasio', amount: 120000, currency: 'COP', nextDate: '2026-11-01' },
+    { id: 'sueldo', active: true, type: 'income', description: 'Sueldo', amount: 3000000, currency: 'COP', nextDate: '2026-11-11' },
+  ];
+  const match = (item, text = '') => matchRecurringPayment({ type: 'expense', currency: 'COP', ...item }, { text, recurring: rules, today: '2026-11-11' })?.id || null;
+  // Monto exacto sin nombrarlo: el pago a la inmobiliaria es el arriendo
+  assert.equal(match({ amount: 1200000, description: 'INMOBILIARIA ACME' }, 'Pagaste $1.200.000 a INMOBILIARIA ACME'), 'arriendo');
+  // Lo nombra y el monto varía (factura de servicios)
+  assert.equal(match({ amount: 84500, description: 'EPM' }, 'Pago de tu recibo de luz por $84.500'), 'luz');
+  // Sin nombrarlo, un monto distinto no basta
+  assert.equal(match({ amount: 84500, description: 'EPM' }, 'Pagaste $84.500 a EPM'), null);
+  // Todavía no llega la fecha programada, igual que al marcarlo a mano
+  assert.equal(match({ amount: 45900, description: 'Netflix' }, 'Compra en NETFLIX por $45.900'), null);
+  // Un recurrente en pausa no se marca
+  assert.equal(match({ amount: 120000, description: 'Gimnasio' }, 'Pagaste $120.000 a Gimnasio'), null);
+  // El tipo debe coincidir: un ingreso solo paga un recurrente de ingreso
+  assert.equal(match({ type: 'income', amount: 3000000, description: 'Nomina' }, 'Recibiste $3.000.000'), 'sueldo');
+  assert.equal(match({ amount: 3000000, description: 'Tienda' }, 'Compraste $3.000.000'), null);
+  // Dos recurrentes con el mismo monto: no se adivina
+  const twins = [...rules, { id: 'colegio', active: true, type: 'expense', description: 'Colegio', amount: 1200000, currency: 'COP', nextDate: '2026-11-08' }];
+  assert.equal(matchRecurringPayment({ type: 'expense', currency: 'COP', amount: 1200000, description: 'Pago' }, { text: 'Pagaste $1.200.000', recurring: twins, today: '2026-11-11' }), null);
+});
+
+test('las compras con tarjeta en el formato de Bancolombia se leen con su monto, comercio y tarjeta', () => {
+  const accounts = [
+    { id: 'banco', name: 'Bancolombia', type: 'banco', currency: 'COP' },
+    { id: 'visa', name: 'Tarjeta de crédito', issuer: 'Bancolombia', type: 'credito', currency: 'COP' },
+  ];
+  const opts = { today, bank: true, title: 'Bancolombia', packageName: 'com.bancolombia.aplicacionmovil', accounts };
+  const read = (text) => parseText(text, opts).map((i) => [i.amount, i.creditAction, i.accountId, i.description]);
+  // «COP» pegado al monto y con centavos
+  assert.deepEqual(read('Bancolombia: Compraste COP45.900,00 en RAPPI COLOMBIA*DL con tu T.Cred *1234, el 27/11/2026 a las 12:01.'),
+    [[45900, 'purchase', 'visa', 'RAPPI COLOMBIA*DL']]);
+  // El teléfono de atención al final no es el monto
+  assert.deepEqual(read('Bancolombia: Compraste COP45.900,00 en RAPPI con tu T.Cred *1234. Inquietudes al 6045109095'),
+    [[45900, 'purchase', 'visa', 'RAPPI']]);
+  // Sin ningún monto reconocible, un teléfono solo no se convierte en un gasto
+  assert.deepEqual(read('Bancolombia: Compraste en RAPPI con tu T.Cred. Inquietudes al 6045109095'), []);
 });

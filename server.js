@@ -22,12 +22,12 @@ import { loadDemoData } from './lib/demo.js';
 // public/plan-periods.js se conserva intacto en public/ como módulo compartido entre cliente y servidor.
 import { PLAN_PERIODS, periodBounds } from './public/plan-periods.js';
 import { creditStatus, debtAtCut } from './lib/credit.js';
-import { applyNotificationAccountFallback, createIngestDedupCache } from './lib/ingest-notifications.js';
+import { applyNotificationAccountFallback, createIngestDedupCache, matchRecurringPayment } from './lib/ingest-notifications.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 try { process.loadEnvFile(path.join(ROOT, '.env')); } catch { /* .env es opcional */ }
 
-const { parseText, parseRecurringPayment, categorize, isoDate, norm, EXPENSE_CATEGORIES, INCOME_CATEGORIES } = await import('./lib/parser.js');
+const { parseText, parseRecurringPayment, categorize, isoDate, norm, BANK_PACKAGES, EXPENSE_CATEGORIES, INCOME_CATEGORIES } = await import('./lib/parser.js');
 const { parseWithAI, askAI, aiProviderName, summarizeChat, MAX_MEMORY_ITEMS, validMemory } = await import('./lib/ai.js');
 const { stageOperations } = await import('./lib/assistant-ops.js');
 
@@ -353,6 +353,9 @@ function canConfigureAsCredit(account) {
     && !db.recurring.some((r) => r.accountId === id);
 }
 
+// Orígenes válidos de un movimiento: el cliente no puede guardar cualquier valor en este campo
+const TX_SOURCES = new Set(['manual', 'voz', 'csv', 'chat', 'recurrente', 'extracto', 'calendario', 'whatsapp', 'atajo', 'notificacion', 'widget', 'demo']);
+
 async function buildTx(input, source = 'manual', previous) {
   const badAmountType = typeof input.amount === 'boolean' || (typeof input.amount === 'object' && input.amount !== null);
   const amount = badAmountType ? NaN : Number(input.amount);
@@ -397,7 +400,7 @@ async function buildTx(input, source = 'manual', previous) {
     category,
     date,
     tags: cleanTags(input.tags),
-    source: input.source || source,
+    source: TX_SOURCES.has(input.source) ? input.source : TX_SOURCES.has(source) ? source : 'manual',
     createdAt: previous ? previous.createdAt : new Date().toISOString(),
   };
 }
@@ -597,6 +600,7 @@ async function addTransactions(items, source) {
       if (it?.recurringId) {
         const { transaction } = await recordRecurringPayment(it.recurringId, {
           dueDate: it.recurringDueDate, date: it.date, amount: it.amount, currency: it.currency,
+          ...(it.recurringAccountId !== undefined ? { accountId: it.recurringAccountId } : {}),
         });
         built.push(transaction);
         continue;
@@ -657,7 +661,8 @@ async function buildRecurring(input, previous) {
   };
 }
 
-async function markRecurringPaid(rule, { dueDate, date = isoDate(new Date()), amount = rule.amount, currency = rule.currency }) {
+/** accountId (opcional) es la cuenta que de verdad pagó, por ejemplo la que informa una notificación; sin ella se usa la del recurrente. */
+async function markRecurringPaid(rule, { dueDate, date = isoDate(new Date()), amount = rule.amount, currency = rule.currency, accountId }) {
   if (!validDate(dueDate)) throw httpError(400, 'Indica la fecha programada.');
   const previous = db.transactions.find((t) => t.recurringId === rule.id && (t.recurringDueDate || t.date) === dueDate);
   if (previous) return { rule, transaction: previous };
@@ -667,7 +672,7 @@ async function markRecurringPaid(rule, { dueDate, date = isoDate(new Date()), am
   if (dueDate > today) throw httpError(409, 'Puedes registrar el pago a partir de la fecha programada.');
   if (!validDate(date) || date > today) throw httpError(400, 'Elige una fecha de pago válida, hasta hoy.');
   if (!Object.hasOwn(FALLBACK_RATES, currency)) throw httpError(400, 'Elige una moneda disponible.');
-  const tx = await buildTx({ ...rule, amount, currency, date }, 'recurrente');
+  const tx = await buildTx({ ...rule, amount, currency, date, ...(accountId !== undefined ? { accountId } : {}) }, 'recurrente');
   tx.recurringId = rule.id;
   tx.recurringDueDate = dueDate;
   db.transactions.push(tx);
@@ -1002,37 +1007,90 @@ function summaryLine(tx) {
   return `${sign}${fmt(tx.amount, tx.currency)} ${tx.description} (${tx.category}, ${tx.date})`;
 }
 
-async function commitIngest(rawItems, source, mode) {
-  const items = rawItems.map((it) => ({ ...it }));
-  if (!items.length) return { saved: [], message: 'No encontré un monto. Prueba con «almuerzo 20 mil».' };
+/** Indica si una notificación de Android con este identificador ya produjo movimientos guardados. */
+function notificationIngested(state, notificationId) {
+  if (!notificationId) return false;
+  return state.transactions.some((t) => t.notificationId === notificationId)
+    || state.transfers.some((t) => t.notificationId === notificationId);
+}
+
+// Campos que solo puede fijar la interfaz con sesión o el propio servidor. Un texto de WhatsApp, Atajos o una
+// notificación (y lo que la IA devuelva al leerlo) nunca marca recurrentes pagados, abonos externos ni el origen.
+// El servidor sí vincula un aviso bancario con un recurrente pendiente (matchRecurringPayment), pero lo decide él
+// comparando con los recurrentes guardados, nunca a partir de un identificador que venga en el texto.
+const AUTOMATION_BLOCKED_FIELDS = ['recurringId', 'recurringDueDate', 'recurringAccountId', 'includedInInitialDebt', 'legacyCutDate', 'source',
+  'requestId', 'notificationId', 'whatsappId', 'refundOf', 'statementCharge', 'note'];
+
+/** Convierte en pago de su recurrente cada movimiento de una notificación que coincide con uno pendiente. */
+function attachRecurringPayments(items, text, state) {
+  const today = isoDate(new Date());
+  const used = new Set();
+  for (const it of items) {
+    const rule = matchRecurringPayment(it, { text, recurring: state.recurring, today, baseCurrency: state.settings.baseCurrency, exclude: used });
+    if (!rule) continue;
+    used.add(rule.id);
+    Object.assign(it, {
+      recurringId: rule.id,
+      recurringDueDate: rule.nextDate,
+      recurringDescription: rule.description,
+      // El pago se guarda con la descripción y la categoría del recurrente; la vista previa muestra lo mismo
+      description: rule.description,
+      category: rule.category || it.category,
+      // La cuenta del aviso es la que pagó; sin una reconocida se usa la del recurrente
+      ...(it.accountId ? { recurringAccountId: it.accountId } : {}),
+      currency: it.currency || rule.currency,
+      date: validDate(it.date) && it.date <= today ? it.date : today,
+    });
+  }
+  return items;
+}
+
+/**
+ * Normaliza y valida lo que se registraría desde una automatización, sin escribir nada.
+ * La usan el guardado real y el probador de notificaciones, para que la vista previa diga lo mismo que el registro.
+ * Con text (avisos bancarios), además reconoce los pagos de recurrentes pendientes.
+ */
+function prepareIngestItems(rawItems, mode, state = db, { text = '' } = {}) {
+  const items = rawItems.map((raw) => {
+    const it = { ...raw };
+    for (const field of AUTOMATION_BLOCKED_FIELDS) delete it[field];
+    if (it.fromAccountId === '__external__') delete it.fromAccountId;
+    return it;
+  });
   // El aviso de un abono a la tarjeta viene del banco que lo debitó; sin cuenta reconocida se usa la predeterminada,
   // igual que con las compras con débito
   for (const it of items) {
+    // Un ingreso nunca entra a una tarjeta de crédito: se registra en la cuenta predeterminada en vez de rechazar el aviso
+    if (mode === 'bank' && it.type === 'income' && state.accounts.some((a) => a.id === it.accountId && a.type === 'credito')) {
+      delete it.accountId;
+      delete it.account;
+    }
     if (it.creditAction === 'payment' && mode === 'bank' && !it.fromAccountId) {
-      it.fromAccountId = db.settings.defaultAccountId;
+      it.fromAccountId = state.settings.defaultAccountId;
     } else if (it.type === 'transfer' && !it.creditAction) {
-      Object.assign(it, resolveTransferDefaults(it, db.settings.defaultAccountId));
+      Object.assign(it, resolveTransferDefaults(it, state.settings.defaultAccountId));
     }
   }
   if (items.some((it) => it.creditAction && !(it.creditAction === 'purchase' ? it.accountId : it.toAccountId))) {
-    const names = db.accounts.filter((a) => a.type === 'credito').map((a) => a.name);
+    const names = state.accounts.filter((a) => a.type === 'credito').map((a) => a.name);
     throw httpError(400, !names.length ? 'Primero agrega una tarjeta de crédito en Bolsillo.'
       : mode === 'bank' ? 'No reconocí la tarjeta. Agrega sus últimos 4 dígitos en Bolsillo → Editar tarjeta.'
         : `No sé qué tarjeta usar. Nómbrala en el mensaje: ${names.join(', ')}.`);
   }
+  return mode === 'bank' && text ? attachRecurringPayments(items, text, state) : items;
+}
+
+async function commitIngest(rawItems, source, mode, { text = '' } = {}) {
+  if (!rawItems.length) return { saved: [], message: 'No encontré un monto. Prueba con «almuerzo 20 mil».' };
+  const items = prepareIngestItems(rawItems, mode, db, { text });
   const saved = await addTransactions(items, source);
   const cards = [...new Set(saved.map((tx) => tx.accountId))].map((id) => db.accounts.find((a) => a.id === id && a.type === 'credito')).filter(Boolean);
   const warnings = cards.map((card) => ({ card, over: creditStatus(card, db.transfers, isoDate(new Date())).overLimit }))
     .filter(({ over }) => over > 0).map(({ card, over }) => `Aviso: ${card.name} supera el cupo por ${fmt(over, card.currency)}.`);
-  return { saved, message: [`Registrado (${saved.length}):`, ...saved.map(summaryLine), ...warnings].join('\n') };
+  const line = (tx) => (tx.recurringId ? 'Recurrente pagado: ' : '') + summaryLine(tx);
+  return { saved, message: [`Registrado (${saved.length}):`, ...saved.map(line), ...warnings].join('\n') };
 }
 
-/** Punto común para WhatsApp, notificaciones de Android y Apple Shortcuts. */
-async function ingest(text, source) {
-  const mode = source === 'notificacion' ? 'bank' : 'text';
-  const { items } = await parseWithAI(text, { baseCurrency: db.settings.baseCurrency, mode, accounts: db.accounts, categories: allCategories() });
-  return commitIngest(items, source, mode);
-}
 
 // ---------- CSV y datos de ejemplo ----------
 
@@ -1094,6 +1152,7 @@ function publicState() {
     aiProvider: aiProviderName(),
     rates: db.rates ? { live: db.rates.live, fetchedAt: db.rates.fetchedAt } : null,
     currencies: Object.keys(FALLBACK_RATES),
+    bankApps: Object.entries(BANK_PACKAGES).map(([packageName, bank]) => ({ packageName, bank })),
     whatsapp: !!(process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_ID && process.env.WHATSAPP_APP_SECRET && process.env.WHATSAPP_ALLOWED_NUMBERS),
   };
 }
@@ -1593,42 +1652,6 @@ async function api(req, res, url) {
   }
 
   if (p === '/api/demo' && M === 'POST') { await loadDemo(); return send(res, 200, { ok: true }); }
-  if (p === '/api/ingest/test' && M === 'POST') {
-    const b = await readJson(req);
-    const title = typeof b.title === 'string' ? b.title.trim().slice(0, 120) : '';
-    const rawText = typeof b.text === 'string' ? b.text.trim().slice(0, 1800) : '';
-    const appPkg = typeof (b.packageName || b.app) === 'string' ? String(b.packageName || b.app).trim().slice(0, 120) : '';
-    if (!title && !rawText) throw httpError(400, 'Escribe un título o texto de notificación para probar');
-    const text = (rawText || title).slice(0, 2000);
-    const categories = allCategories();
-    const out = await parseWithAI(text, {
-      baseCurrency: db.settings.baseCurrency, mode: 'bank', title, packageName: appPkg, accounts: db.accounts, categories,
-    });
-    const resolved = applyNotificationAccountFallback(out.items, { title, app: appPkg, accounts: db.accounts });
-    const items = resolved.map((it) => {
-      if (it.creditAction === 'payment') {
-        const fromAcc = db.accounts.find((a) => a.id === it.fromAccountId);
-        const toAcc = db.accounts.find((a) => a.id === it.toAccountId);
-        return {
-          ...it,
-          fromAccountName: fromAcc?.name || 'Cuenta predeterminada',
-          toAccountName: toAcc?.name || 'Tarjeta por elegir',
-        };
-      }
-      if (it.type === 'transfer') {
-        const fromAcc = db.accounts.find((a) => a.id === it.fromAccountId);
-        const toAcc = db.accounts.find((a) => a.id === it.toAccountId);
-        return { ...it, fromAccountName: fromAcc?.name || '', toAccountName: toAcc?.name || it.toAccountName || '' };
-      }
-      const acc = db.accounts.find((a) => a.id === (it.accountId || (it.creditAction ? '' : db.settings.defaultAccountId)));
-      return {
-        ...it,
-        accountName: acc?.name || (it.creditAction === 'purchase' ? 'Tarjeta por identificar' : 'Sin cuenta'),
-        currency: it.currency || acc?.currency || db.settings.baseCurrency,
-      };
-    });
-    return send(res, 200, { ok: true, engine: out.engine, ignored: items.length === 0, items });
-  }
   if (p === '/api/reset' && M === 'POST') {
     deletedMovements.clear();
     chatDrafts.clear();
@@ -1694,12 +1717,24 @@ async function whatsapp(req, res, url, clientIp) {
   if (writes.length) {
     if (ratesService.needsPrewarm()) await ensureRates();
     try {
+      // La IA analiza cada mensaje fuera del candado de escritura: mientras responde, la app sigue atendiendo
+      const parseSnap = await operation(() => structuredClone(db));
+      for (const item of writes) {
+        try {
+          item.parsed = (await parseWithAI(item.text, {
+            baseCurrency: parseSnap.settings.baseCurrency, mode: 'text', accounts: parseSnap.accounts, categories: allCategories(parseSnap),
+          })).items;
+        } catch (e) {
+          item.reply = e.status === 400 ? e.message : 'No pude registrar el mensaje.';
+        }
+      }
       snapshot = await operation(async () => {
         for (const item of writes) {
+          if (!item.parsed) continue;
           if (item.id && (db.transactions.some((t) => t.whatsappId === item.id) || db.transfers.some((t) => t.whatsappId === item.id))) continue;
           const msgSnap = structuredClone(db);
           try {
-            const out = await ingest(item.text, 'whatsapp');
+            const out = await commitIngest(item.parsed, 'whatsapp', 'text');
             if (item.id) for (const tx of out.saved) tx.whatsappId = item.id;
             item.reply = out.message;
           } catch (e) {
@@ -1817,27 +1852,68 @@ const server = http.createServer({ requestTimeout: 30000 }, async (req, res) => 
         const text = mode === 'bank' ? (rawText || title).slice(0, 2000) : buildIngestText(title, rawText);
         if (!text.trim()) throw httpError(400, 'Falta el campo text');
         if (ratesService.needsPrewarm()) await ensureRates();
+        const duplicateReply = () => send(res, 200, { ok: true, count: 0, duplicate: true, message: 'Notificación duplicada omitida.', items: [] });
         const snap = await operation(() => structuredClone(db));
+        // Un reintento de una notificación ya guardada no vuelve a analizarse (ni a enviarse a la IA)
+        if (notificationIngested(snap, notificationId)) return duplicateReply();
         const { items } = await parseWithAI(text, {
           baseCurrency: snap.settings.baseCurrency, mode, title, packageName: appPkg, accounts: snap.accounts, categories: allCategories(snap),
         });
-        let finalItems = items;
-        if (mode === 'bank') {
-          const resolved = applyNotificationAccountFallback(items, { title, app: appPkg, accounts: snap.accounts });
-          const { fresh, duplicateCount } = seenIngestNotifications.filterDuplicates(resolved, {
-            baseCurrency: snap.settings.baseCurrency,
-            notificationId,
-          });
-          if (!fresh.length && duplicateCount > 0) {
-            return send(res, 200, { ok: true, count: 0, duplicate: true, message: 'Notificación duplicada omitida.', items: [] });
+        // Comprobar, guardar y recordar ocurre dentro del mismo candado: dos envíos simultáneos del mismo aviso
+        // no pueden pasar ambos el filtro antes de que el primero quede registrado.
+        const out = await operation(async () => {
+          if (notificationIngested(db, notificationId)) return null;
+          let finalItems = items;
+          const dedupKey = { baseCurrency: db.settings.baseCurrency, notificationId, app: appPkg };
+          if (mode === 'bank') {
+            const resolved = applyNotificationAccountFallback(items, { title, app: appPkg, accounts: db.accounts });
+            const { fresh, duplicateCount } = seenIngestNotifications.filterDuplicates(resolved, dedupKey);
+            if (!fresh.length && duplicateCount > 0) return null;
+            finalItems = fresh;
           }
-          finalItems = fresh;
-        }
-        const out = await operation(() => commitIngest(finalItems, source, mode));
-        if (mode === 'bank' && out.saved.length) {
-          seenIngestNotifications.remember(finalItems, { baseCurrency: snap.settings.baseCurrency, notificationId });
-        }
+          const result = await commitIngest(finalItems, source, mode, { text: [title, rawText].filter(Boolean).join(' ') });
+          // El identificador queda guardado con el movimiento: sobrevive a reinicios y a reintentos tardíos
+          if (notificationId) for (const saved of result.saved) saved.notificationId = notificationId;
+          if (mode === 'bank' && result.saved.length) seenIngestNotifications.remember(finalItems, dedupKey);
+          return result;
+        });
+        if (!out) return duplicateReply();
         return send(res, 200, { ok: true, count: out.saved.length, message: out.message, items: out.saved });
+      }
+      // Probador de notificaciones: analiza fuera del candado (la IA puede tardar) y valida igual que el registro real, sin guardar
+      if (url.pathname === '/api/ingest/test' && req.method === 'POST') {
+        rateLimiter.check(`ingest-test:${clientIp}`, 20, 60_000);
+        const b = await readJson(req);
+        const title = typeof b.title === 'string' ? b.title.trim().slice(0, 120) : '';
+        const rawText = typeof b.text === 'string' ? b.text.trim().slice(0, 1800) : '';
+        const appPkg = typeof (b.packageName || b.app) === 'string' ? String(b.packageName || b.app).trim().slice(0, 120) : '';
+        if (!title && !rawText) throw httpError(400, 'Escribe un título o texto de notificación para probar');
+        const text = (rawText || title).slice(0, 2000);
+        if (ratesService.needsPrewarm()) await ensureRates();
+        const snap = await operation(() => structuredClone(db));
+        const out = await parseWithAI(text, {
+          baseCurrency: snap.settings.baseCurrency, mode: 'bank', title, packageName: appPkg, accounts: snap.accounts, categories: allCategories(snap),
+        });
+        const resolved = applyNotificationAccountFallback(out.items, { title, app: appPkg, accounts: snap.accounts });
+        let prepared = [];
+        let error = '';
+        try { prepared = prepareIngestItems(resolved, 'bank', snap, { text: [title, rawText].filter(Boolean).join(' ') }); } catch (e) { error = e.status ? e.message : 'No se podría registrar.'; prepared = resolved; }
+        const name = (id) => snap.accounts.find((a) => a.id === id)?.name;
+        const items = prepared.map((it) => {
+          if (it.creditAction === 'payment') {
+            return { ...it, fromAccountName: name(it.fromAccountId) || 'Cuenta predeterminada', toAccountName: name(it.toAccountId) || 'Tarjeta por elegir' };
+          }
+          if (it.type === 'transfer') {
+            return { ...it, fromAccountName: name(it.fromAccountId) || '', toAccountName: name(it.toAccountId) || it.toAccountName || '' };
+          }
+          const acc = snap.accounts.find((a) => a.id === (it.accountId || (it.creditAction ? '' : snap.settings.defaultAccountId)));
+          return {
+            ...it,
+            accountName: acc?.name || (it.creditAction === 'purchase' ? 'Tarjeta por identificar' : 'Sin cuenta'),
+            currency: it.currency || acc?.currency || snap.settings.baseCurrency,
+          };
+        });
+        return send(res, 200, { ok: true, engine: out.engine, ignored: items.length === 0, items, ...(error ? { error } : {}) });
       }
       if (url.pathname === '/api/parse' && req.method === 'POST') {
         const { text } = await readJson(req);
