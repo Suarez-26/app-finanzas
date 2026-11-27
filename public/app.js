@@ -1810,13 +1810,19 @@ function viewAjustes() {
         <h3>Probar lector de notificaciones</h3>
         <p class="small muted">Simula una notificación de tu banco sin guardar ningún movimiento real.</p>
         <div class="chips ingest-samples">
-          <button type="button" class="capture-hint" data-action="ingest-sample" data-title="Nequi" data-text="Pagaste $24.500 en Farmatodo. Tu saldo disponible es $180.000.">Ejemplo Nequi</button>
-          <button type="button" class="capture-hint" data-action="ingest-sample" data-title="Bancolombia" data-text="Bancolombia: Compraste $48.900 en D1 con tu T.Cred *1234 a 1 cuota.">Ejemplo Bancolombia</button>
-          <button type="button" class="capture-hint" data-action="ingest-sample" data-title="Bancolombia" data-text="Tu clave dinámica para validar la operación es 492817. No la compartas.">Ejemplo código OTP</button>
+          <button type="button" class="capture-hint" data-action="ingest-sample" data-package="com.nequi.mobileapp" data-title="Nequi" data-text="Pagaste $24.500 en Farmatodo. Tu saldo disponible es $180.000.">Ejemplo Nequi</button>
+          <button type="button" class="capture-hint" data-action="ingest-sample" data-package="com.bancolombia.aplicacionmovil" data-title="Bancolombia" data-text="Bancolombia: Compraste $48.900 en D1 con tu T.Cred *1234 a 1 cuota.">Ejemplo Bancolombia</button>
+          <button type="button" class="capture-hint" data-action="ingest-sample" data-package="com.bancolombia.aplicacionmovil" data-title="Bancolombia" data-text="Tu clave dinámica para validar la operación es 492817. No la compartas.">Ejemplo código OTP</button>
         </div>
         <form class="stack" data-form="ingest-test" id="ingest-test-form">
           <div class="fields">
-            <label>Título / App del banco<input name="title" placeholder="Ej. Nequi, Bancolombia, Daviplata" maxlength="80"></label>
+            <label>Título de la notificación<input name="title" placeholder="Ej. Nequi, Bancolombia, Daviplata" maxlength="80"></label>
+            <label>App que la publica
+              <select name="packageName">
+                <option value="">Sin app (Atajos o SMS)</option>
+                ${(S.bankApps || []).map((app) => `<option value="${esc(app.packageName)}">${esc(app.bank)} · ${esc(app.packageName)}</option>`).join('')}
+              </select>
+            </label>
             <label class="full-field">Texto de la notificación<textarea name="text" rows="2" placeholder="Pega aquí el texto del SMS o notificación bancaria…" required></textarea></label>
           </div>
           <p class="form-error" role="alert"></p>
@@ -3044,6 +3050,10 @@ const actions = {
     if (!form) return;
     form.elements.title.value = el.dataset.title || '';
     form.elements.text.value = el.dataset.text || '';
+    if (form.elements.packageName) {
+      form.elements.packageName.value = el.dataset.package || '';
+      updateSelectButton(form.elements.packageName);
+    }
     form.requestSubmit();
   },
   'assistant-open': openAssistantDrawer,
@@ -3886,13 +3896,15 @@ const forms = {
     btn.disabled = true;
     btn.classList.add('is-busy');
     try {
-      const res = await api('/api/ingest/test', { method: 'POST', body: { title: data.title, text: data.text } });
+      const res = await api('/api/ingest/test', { method: 'POST', body: { title: data.title, text: data.text, packageName: data.packageName } });
       outBox.hidden = false;
       if (res.ignored || !res.items?.length) {
         outBox.innerHTML = `<p class="inline-note">${ico('info')}<span><strong>Notificación ignorada:</strong> No informa un movimiento real de dinero (código OTP, publicidad o alerta informativa).</span></p>`;
         return;
       }
-      outBox.innerHTML = res.items.map((item) => {
+      // El probador valida igual que el registro real: si el aviso no se podría guardar, lo dice antes de mostrar la lectura
+      const failure = res.error ? `<p class="inline-alert bad">${ico('error')}<span><strong>No se registraría:</strong> ${esc(res.error)}</span></p>` : '';
+      outBox.innerHTML = failure + res.items.map((item) => {
         const isInc = item.type === 'income';
         const isPay = item.creditAction === 'payment';
         const isTransfer = item.type === 'transfer' && !isPay;
@@ -3907,6 +3919,7 @@ const forms = {
           </div>
           <div class="chips">
             <span class="chip">${esc(kindLabel)}</span>
+            ${item.recurringDescription ? `<span class="chip">${ico('repeat')} Paga el recurrente «${esc(item.recurringDescription)}»</span>` : ''}
             ${item.category ? `<span class="chip">${esc(item.category)}</span>` : ''}
             <span class="chip">${esc(accountLabel)}</span>
             ${item.installments > 1 ? `<span class="chip">${T.plural(item.installments, 'cuota', 'cuotas')}</span>` : ''}
