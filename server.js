@@ -144,7 +144,11 @@ function save() { dirty = true; }
 let pending = Promise.resolve();
 function operation(fn, afterSave) {
   const task = pending.then(async () => {
-    if (store.needsLoad) db = hydrate(await store.load());
+    if (!store.needsLoad && store.checkFresh) await store.checkFresh();
+    if (store.needsLoad) {
+      const loaded = await store.load();
+      db = loaded ? hydrate(loaded) : freshDb();
+    }
     const before = structuredClone(db);
     dirty = false;
     try {

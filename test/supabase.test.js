@@ -155,6 +155,76 @@ test('el servidor completo funciona con Supabase: pide sesión, guarda y conserv
   }
 });
 
+test('cambios externos en Supabase (Claude / ChatGPT / Antigravity) se reflejan en caliente sin reiniciar ni dar 409', { timeout: 30000 }, async () => {
+  const fake = createFakeSupabase();
+  const supa = await fake.listen();
+  const root = await mkdtemp(join(tmpdir(), 'finanzas-supabase-sync-'));
+  const probe = createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const { port } = probe.address();
+  await new Promise((resolve) => probe.close(resolve));
+  const child = spawn(process.execPath, ['server.js'], {
+    env: {
+      ...process.env, PORT: String(port), HOST: '127.0.0.1', APP_ORIGIN: '',
+      DATA_BACKEND: 'supabase', SUPABASE_SYNC_MS: '0', AI_PROVIDER: 'local', DATA_DIR: root, FINANZAS_RESTORE_FILE: '', TZ: 'America/Bogota',
+      SUPABASE_URL: supa.url, SUPABASE_SERVICE_KEY: fake.serviceKey, SUPABASE_ANON_KEY: fake.anonKey, SUPABASE_OWNER_ID: fake.ownerId,
+    },
+  });
+  const closed = once(child, 'close');
+  await new Promise((resolve, reject) => {
+    let error = '';
+    child.stderr.on('data', (chunk) => { error += chunk; });
+    child.stdout.on('data', (chunk) => { if (String(chunk).includes('App de finanzas en')) resolve(); });
+    closed.then(() => reject(new Error(error || 'El servidor terminó antes de iniciar')));
+  });
+  const base = `http://127.0.0.1:${port}`;
+  const H = { 'Content-Type': 'application/json', 'X-Finanzas-Request': '1' };
+  try {
+    const login = await fetch(base + '/api/session/login', { method: 'POST', headers: H, body: JSON.stringify({ email: fake.email, password: fake.password }) });
+    const cookie = cookieHeader(login.headers.getSetCookie());
+
+    // Simula que un conector externo (Claude / ChatGPT / Antigravity) inserta un movimiento y ajusta saldo subiendo version
+    const extPayload = structuredClone(fake.state.row.payload);
+    extPayload.accounts[0].balance = -18000;
+    extPayload.transactions.push({
+      id: 'ext0000000000001', type: 'expense', amount: 18000, currency: 'COP', amountBase: 18000,
+      accountId: 'efectivo', installments: 1, amountAccount: 18000, description: 'Café desde conector',
+      note: '', category: 'Comida', date: '2026-11-28', tags: [], source: 'conector', createdAt: '2026-11-28T22:00:00.000Z',
+    });
+    fake.state.row.payload = extPayload;
+    fake.state.row.version += 1;
+
+    // Sin reiniciar el servidor, GET /api/state detecta la nueva versión y devuelve el movimiento y saldo actualizados
+    const state = await (await fetch(base + '/api/state', { headers: { Cookie: cookie } })).json();
+    assert.equal(state.transactions.length, 1);
+    assert.equal(state.transactions[0].description, 'Café desde conector');
+    assert.equal(state.accounts.find((a) => a.id === 'efectivo').balance, -18000);
+
+    // Si después otro cambio externo entra justo antes de guardar desde la app, la app recarga primero y suma ambos sin pisar nada ni dar 409
+    const extPayload2 = structuredClone(fake.state.row.payload);
+    extPayload2.plans.push({ id: 'planext1', kind: 'goal', name: 'Ahorro conector', amount: 500000, currency: 'COP', contributions: [] });
+    fake.state.row.payload = extPayload2;
+    fake.state.row.version += 1;
+
+    const addFromApp = await fetch(base + '/api/transactions', {
+      method: 'POST', headers: { ...H, Cookie: cookie },
+      body: JSON.stringify({ amount: 12000, description: 'Taxi desde app' }),
+    });
+    assert.equal(addFromApp.status, 201);
+
+    const finalState = await (await fetch(base + '/api/state', { headers: { Cookie: cookie } })).json();
+    assert.deepEqual(finalState.transactions.map((t) => t.description).sort(), ['Café desde conector', 'Taxi desde app']);
+    assert.equal(finalState.accounts.find((a) => a.id === 'efectivo').balance, -30000);
+    assert.equal(finalState.plans.length, 1);
+    assert.equal(finalState.plans[0].name, 'Ahorro conector');
+  } finally {
+    child.kill();
+    await closed;
+    await supa.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('después de cerrar sesión se puede volver a entrar de inmediato', async () => {
   const fake = createFakeSupabase();
   const session = createSupabaseSession({ url: fake.state.origin, anonKey: fake.anonKey, ownerId: fake.ownerId, secure: false, httpError, request: fake.request });
