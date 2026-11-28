@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.Normalizer
 
 enum class SendOutcome {
     SUCCESS,
@@ -47,6 +48,15 @@ class IngestWorker(
 
         fun hasMoneyAmount(text: String): Boolean = MONEY_AMOUNT.containsMatchIn(text)
 
+        // Misma regla que isUnconfirmedBankNotice en el servidor. También cubre reintentos encolados antes de actualizar.
+        private val UNCONFIRMED = Regex(
+            """\b(?:rechazad[ao]|declinad[ao]|denegad[ao]|fallid[ao]|no (?:fue |se (?:ha )?)?(?:aprobad[ao]|autorizad[ao]|exitos[ao]|realizo|completo|pudo (?:realizar|completar|procesar))|fondos insuficientes|otp|clave dinamica|(?:clave|codigo|contrasena) (?:de (?:verificacion|seguridad|confirmacion|autenticacion|un solo uso)|para (?:validar|verificar|autorizar|confirmar)|temporal)|(?:verifica|autoriza|confirma) (?:tu|la|esta) (?:compra|transaccion|operacion|transferencia))\b""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val DIACRITICS = Regex("""\p{M}+""")
+        fun isUnconfirmed(text: String): Boolean =
+            UNCONFIRMED.containsMatchIn(Normalizer.normalize(text, Normalizer.Form.NFD).replace(DIACRITICS, ""))
+
         suspend fun sendNotification(
             context: Context,
             pkg: String,
@@ -55,6 +65,7 @@ class IngestWorker(
             notificationId: String,
             attempt: Int = 0,
         ): SendOutcome = withContext(Dispatchers.IO) {
+            if (isUnconfirmed("$title $text")) return@withContext SendOutcome.SUCCESS
             val serverUrl = Prefs.getServerUrl(context)
             val token = Prefs.getToken(context)
             if (serverUrl.isBlank() || token.isBlank()) {
@@ -104,6 +115,7 @@ class IngestWorker(
                         val duplicate = json?.optBoolean("duplicate", false) ?: false
                         val status = when {
                             duplicate -> "Omitida (duplicado)"
+                            json?.optBoolean("pendingReview") == true -> "Revisa la tarjeta en Bolsillo → Ajustes → Automatizaciones"
                             count > 0 -> "Registrada ($count movimiento/s)"
                             else -> "Ignorada (el servidor no encontró un movimiento)"
                         }

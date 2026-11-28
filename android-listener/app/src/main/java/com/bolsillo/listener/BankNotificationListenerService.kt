@@ -68,6 +68,7 @@ class BankNotificationListenerService : NotificationListenerService() {
             .firstOrNull { it.isNotBlank() }
             .orEmpty()
 
+        if (IngestWorker.isUnconfirmed("$title $body")) return
         if (!Prefs.isPackageAllowed(applicationContext, pkg)) {
             Prefs.recordSeenPackage(applicationContext, pkg, title)
             return
