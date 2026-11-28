@@ -1,6 +1,6 @@
 // Service worker mínimo: permite instalar la app y abrir la interfaz sin conexión.
 // Los datos (/api) siempre van a la red.
-const CACHE = 'finanzas-v11';
+const CACHE = 'finanzas-v12';
 const HTML_TIMEOUT_MS = 4500;
 // Las librerías del rediseño viven en /vendor (ver scripts/vendor.mjs) para que la app abra sin conexión y sin CDN.
 const VENDOR = ['/vendor/open-props.css', '/vendor/motion.js', '/vendor/chart.js', '/vendor/auto-animate.js', '/vendor/icons.js',

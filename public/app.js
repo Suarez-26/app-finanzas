@@ -4325,6 +4325,19 @@ async function start() {
   if (params.get('accion') === 'nuevo') openRegister();
 }
 
+// Al volver a la ventana (p. ej. tras registrar o editar datos desde Claude, ChatGPT o Antigravity), refresca en segundo plano
+let lastFocusSyncAt = 0;
+function syncOnReturn() {
+  if (document.visibilityState === 'hidden' || !S || sharedCode || ui.asking || ui.listening) return;
+  if ([...document.querySelectorAll('dialog')].some((d) => d.open)) return;
+  const now = Date.now();
+  if (now - lastFocusSyncAt < 3000) return;
+  lastFocusSyncAt = now;
+  reload().catch(() => {});
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') syncOnReturn(); });
+window.addEventListener('focus', syncOnReturn);
+
 start().catch((error) => {
   if (error.status === 401) return;
   $('#main').innerHTML = `<div class="card start-error">${emptyState({

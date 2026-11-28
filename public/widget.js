@@ -134,3 +134,16 @@ load().catch((err) => {
 });
 
 addEventListener('online', () => location.reload());
+
+let lastWidgetSyncAt = 0;
+function syncWidgetOnReturn() {
+  if (document.visibilityState === 'hidden' || !S) return;
+  const input = document.querySelector('#quick input[name="text"]');
+  if (input && input.value.trim()) return;
+  const now = Date.now();
+  if (now - lastWidgetSyncAt < 3000) return;
+  lastWidgetSyncAt = now;
+  load().catch(() => {});
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') syncWidgetOnReturn(); });
+addEventListener('focus', syncWidgetOnReturn);
