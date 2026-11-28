@@ -73,8 +73,8 @@ test('tarjetas de crédito: compras en cuotas, notificaciones por dígitos/emiso
     [['expense', 45900, 'purchase', 'visa', 'RAPPI']]);
   assert.deepEqual(bank('Davivienda: Compra aprobada con Tarjeta de Crédito terminada en 9876 por $120.000 en EXITO'),
     [['expense', 120000, 'purchase', 'master', 'EXITO']]);
-  assert.deepEqual(bank('Davivienda: Compraste $8.000 en D1 con tu T.Cred *0000').map((i) => i[3]), ['master']);
-  assert.deepEqual(bank('Compraste $8.000 en D1 con tu T.Cred *0000', cards.slice(0, 2)).map((i) => i[3]), ['visa']);
+  assert.deepEqual(bank('Davivienda: Compraste $8.000 en D1 con tu T.Cred *0000').map((i) => i[3]), ['']);
+  assert.deepEqual(bank('Compraste $8.000 en D1 con tu T.Cred *0000', cards.slice(0, 2)).map((i) => i[3]), ['']);
   assert.deepEqual(bank('Compraste $8.000 en D1 con tu T.Cred *0000').map((i) => i[3]), ['']);
   assert.deepEqual(bank('Bancolombia: Compraste $45.900 en RAPPI con tu T.Deb *5555').map((i) => i[2]), ['']);
 
@@ -202,8 +202,8 @@ test('un aviso bancario se vincula solo con un recurrente pendiente e inequívoc
     { id: 'sueldo', active: true, type: 'income', description: 'Sueldo', amount: 3000000, currency: 'COP', nextDate: '2026-11-11' },
   ];
   const match = (item, text = '') => matchRecurringPayment({ type: 'expense', currency: 'COP', ...item }, { text, recurring: rules, today: '2026-11-11' })?.id || null;
-  // Monto exacto sin nombrarlo: el pago a la inmobiliaria es el arriendo
-  assert.equal(match({ amount: 1200000, description: 'INMOBILIARIA ACME' }, 'Pagaste $1.200.000 a INMOBILIARIA ACME'), 'arriendo');
+  // Ni el monto ni un nombre generado por la IA sustituyen lo que realmente decía el aviso.
+  assert.equal(match({ amount: 1200000, description: 'Arriendo' }, 'Pagaste $1.200.000 a INMOBILIARIA ACME'), null);
   // Lo nombra y el monto varía (factura de servicios)
   assert.equal(match({ amount: 84500, description: 'EPM' }, 'Pago de tu recibo de luz por $84.500'), 'luz');
   // Sin nombrarlo, un monto distinto no basta
@@ -213,7 +213,7 @@ test('un aviso bancario se vincula solo con un recurrente pendiente e inequívoc
   // Un recurrente en pausa no se marca
   assert.equal(match({ amount: 120000, description: 'Gimnasio' }, 'Pagaste $120.000 a Gimnasio'), null);
   // El tipo debe coincidir: un ingreso solo paga un recurrente de ingreso
-  assert.equal(match({ type: 'income', amount: 3000000, description: 'Nomina' }, 'Recibiste $3.000.000'), 'sueldo');
+  assert.equal(match({ type: 'income', amount: 3000000, description: 'Nomina' }, 'Recibiste tu sueldo por $3.000.000'), 'sueldo');
   assert.equal(match({ amount: 3000000, description: 'Tienda' }, 'Compraste $3.000.000'), null);
   // Dos recurrentes con el mismo monto: no se adivina
   const twins = [...rules, { id: 'colegio', active: true, type: 'expense', description: 'Colegio', amount: 1200000, currency: 'COP', nextDate: '2026-11-08' }];
@@ -223,7 +223,7 @@ test('un aviso bancario se vincula solo con un recurrente pendiente e inequívoc
 test('las compras con tarjeta en el formato de Bancolombia se leen con su monto, comercio y tarjeta', () => {
   const accounts = [
     { id: 'banco', name: 'Bancolombia', type: 'banco', currency: 'COP' },
-    { id: 'visa', name: 'Tarjeta de crédito', issuer: 'Bancolombia', type: 'credito', currency: 'COP' },
+    { id: 'visa', name: 'Tarjeta de crédito', issuer: 'Bancolombia', last4: '1234', type: 'credito', currency: 'COP' },
   ];
   const opts = { today, bank: true, title: 'Bancolombia', packageName: 'com.bancolombia.aplicacionmovil', accounts };
   const read = (text) => parseText(text, opts).map((i) => [i.amount, i.creditAction, i.accountId, i.description]);

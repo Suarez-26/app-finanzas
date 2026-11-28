@@ -1784,6 +1784,14 @@ function viewAjustes() {
     ${section('ajustes-ia', 'spark', 'Inteligencia artificial', `
       <p>${S.ai ? `${esc(S.aiProvider || 'El proveedor')} recibe el texto que analizas y los datos de tus movimientos cuando consultas al Asistente.` : 'Bolsillo usa su analizador local: tus textos no salen de este servidor. Para usar OpenAI o Gemini, configura el proveedor y su clave en <code>.env</code> y reinicia el servidor.'}</p>`)}
     ${section('ajustes-auto', 'phone', 'Automatizaciones', `
+      ${S.notificationReviews?.length ? `<h3>Avisos pendientes de tarjeta</h3>
+        ${S.notificationReviews.map(({ id, item }) => `<form class="stack ingest-item" data-form="notification-review" data-id="${esc(id)}">
+          <strong>${esc(item.description)} · ${safeMoney(item.amount, item.currency)}</strong>
+          <span class="small muted">${esc(niceDate(item.date))} · ${item.creditAction === 'payment' ? 'Abono' : 'Compra'}${item.cardLast4 ? ' · Tarjeta terminada en ' + esc(item.cardLast4) : ''}</span>
+          <label>Tarjeta del movimiento<select name="cardId" required>${SEL}<option value="">Elige la tarjeta</option>${opts(creditAccounts().map((a) => [a.id, a.name + (a.last4 ? ' · ' + a.last4 : '')]))}</select></label>
+          <div class="row"><button class="btn primary" type="submit">Registrar</button>
+            <button class="btn ghost" type="button" data-action="notification-dismiss" data-id="${esc(id)}">Descartar</button></div>
+        </form>`).join('')}` : ''}
       <p class="muted small">WhatsApp, las notificaciones bancarias de Android y los Atajos de Apple pueden enviar texto a Bolsillo. El paso a paso completo está en el archivo README.md.</p>
       <div class="fields">
         <label>Dirección de entrada<input readonly value="${esc(origin)}/api/ingest" data-select-on-focus></label>
@@ -3466,6 +3474,11 @@ const actions = {
       if (el.isConnected) el.disabled = false;
     }
   },
+  async 'notification-dismiss'(el) {
+    await api('/api/notification-reviews/' + el.dataset.id, { method: 'DELETE' });
+    await reload();
+    toast('Aviso descartado');
+  },
   async 'token-copy'(el) {
     el.disabled = true;
     try {
@@ -3889,6 +3902,11 @@ const forms = {
     const out = await api(`/api/convert?amount=${encodeURIComponent(data.amount)}&from=${data.from}`);
     $('#convert-out').textContent = `${money(out.amount, out.from)} = ${money(out.result, out.to)}${out.live ? '' : ' · con tasa de referencia'}`;
   },
+  async 'notification-review'(data, form) {
+    await api('/api/notification-reviews/' + form.dataset.id, { method: 'POST', body: { cardId: data.cardId } });
+    await reload();
+    toast('Movimiento registrado');
+  },
   async 'ingest-test'(data, form) {
     const btn = $('button[type="submit"]', form);
     const outBox = $('#ingest-test-out');
@@ -3903,7 +3921,8 @@ const forms = {
         return;
       }
       // El probador valida igual que el registro real: si el aviso no se podría guardar, lo dice antes de mostrar la lectura
-      const failure = res.error ? `<p class="inline-alert bad">${ico('error')}<span><strong>No se registraría:</strong> ${esc(res.error)}</span></p>` : '';
+      const failure = res.pendingReview ? '<p class="inline-note">El aviso quedaría pendiente hasta que elijas la tarjeta.</p>'
+        : res.error ? `<p class="inline-alert bad">${ico('error')}<span><strong>No se registraría:</strong> ${esc(res.error)}</span></p>` : '';
       outBox.innerHTML = failure + res.items.map((item) => {
         const isInc = item.type === 'income';
         const isPay = item.creditAction === 'payment';

@@ -5,8 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { localStore, realtimeStore } from './lib/storage.js';
-import { createOwnerSession } from './lib/session.js';
+import { localStore } from './lib/storage.js';
+import { createFirebaseBackend, createSupabaseBackend } from './lib/backends.js';
 import {
   SECURITY_HEADERS, httpError, safeEqual, readBody, readJson,
   resolveClientIp, createRateLimiter, validateRequestOrigin, validateApiCsrf,
@@ -39,67 +39,21 @@ const HOST = process.env.HOST || (renderOrigin ? '0.0.0.0' : '127.0.0.1');
 const DATA_DIR = process.env.DATA_DIR || path.join(ROOT, 'data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 const PUBLIC = path.join(ROOT, 'public');
-const firebase = process.env.DATA_BACKEND === 'firebase';
-if (process.env.DATA_BACKEND && !['local', 'firebase'].includes(process.env.DATA_BACKEND)) throw new Error('DATA_BACKEND inválido');
+const backend = process.env.DATA_BACKEND || 'local';
+if (!['local', 'firebase', 'supabase'].includes(backend)) throw new Error('DATA_BACKEND inválido: usa local, supabase o firebase');
+// Con un backend en la nube hay inicio de sesión de la persona propietaria; en local, el servidor solo escucha en este equipo
+const cloud = backend !== 'local';
 const loopback = ['127.0.0.1', 'localhost', '::1'].includes(HOST);
 const appOrigin = new URL(configuredOrigin || `http://localhost:${PORT}`);
 if (appOrigin.href !== appOrigin.origin + '/') throw new Error('APP_ORIGIN debe contener solo el esquema, host y puerto');
-if (!loopback && (!firebase || appOrigin.protocol !== 'https:')) throw new Error('El acceso por red requiere Firebase y APP_ORIGIN con HTTPS');
+if (!loopback && (!cloud || appOrigin.protocol !== 'https:')) throw new Error('El acceso por red requiere Supabase (o Firebase) y APP_ORIGIN con HTTPS');
 if (appOrigin.protocol !== 'https:' && (!loopback || !['localhost', '127.0.0.1', '[::1]'].includes(appOrigin.hostname))) throw new Error('APP_ORIGIN debe usar HTTPS fuera de localhost');
-if (!firebase && appOrigin.protocol === 'https:') throw new Error('El acceso mediante proxy HTTPS requiere el modo Firebase');
-const ownerUid = process.env.FIREBASE_OWNER_UID;
-const webKey = process.env.FIREBASE_WEB_API_KEY;
+if (!cloud && appOrigin.protocol === 'https:') throw new Error('El acceso mediante proxy HTTPS requiere Supabase o Firebase');
 let ownerSession;
 let store = localStore(DB_FILE);
-if (firebase) {
-  const { FIREBASE_PROJECT_ID, FIREBASE_DATABASE_URL } = process.env;
-  if (!FIREBASE_PROJECT_ID || !FIREBASE_DATABASE_URL || !ownerUid || !webKey) throw new Error('Completa las cuatro variables FIREBASE_* indicadas en .env.example');
-  const database = new URL(FIREBASE_DATABASE_URL);
-  if (database.protocol !== 'https:' || !/\.(firebaseio\.com|firebasedatabase\.app)$/.test(database.hostname) || database.username || database.password || database.port || database.pathname !== '/' || database.search || database.hash) throw new Error('FIREBASE_DATABASE_URL debe ser la URL raíz oficial de Realtime Database');
-  const { initializeApp, applicationDefault, cert } = await import('firebase-admin/app');
-  const { getAuth } = await import('firebase-admin/auth');
-  const serviceAccount = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
-  const credentialPath = process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
-  if (credentialPath?.trimStart().startsWith('{')) {
-    throw new Error('GOOGLE_APPLICATION_CREDENTIALS debe contener la ruta al archivo de credenciales');
-  }
-  let credentialJson = serviceAccount;
-  if (credentialPath) {
-    try {
-      credentialJson = fs.readFileSync(credentialPath, 'utf8');
-    } catch (error) {
-      if (error.code === 'ENOENT') throw new Error('No se encontró el archivo de GOOGLE_APPLICATION_CREDENTIALS. Revisa el nombre en Secret Files y la ruta.');
-      throw new Error('No se pudo leer el archivo de GOOGLE_APPLICATION_CREDENTIALS.');
-    }
-  }
-  let credential;
-  if (credentialPath || serviceAccount) {
-    const source = credentialPath ? 'El archivo de GOOGLE_APPLICATION_CREDENTIALS' : 'FIREBASE_SERVICE_ACCOUNT_JSON';
-    try {
-      const account = JSON.parse(credentialJson.replace(/^\uFEFF/, ''));
-      const usesAdc = credentialPath && ['authorized_user', 'external_account', 'external_account_authorized_user', 'impersonated_service_account'].includes(account.type);
-      credential = usesAdc ? applicationDefault() : cert(account);
-    } catch {
-      throw new Error(`${source} debe contener un JSON de credenciales válido y completo.`);
-    }
-  } else if (renderOrigin) {
-    throw new Error('Configura el archivo secreto de Firebase y GOOGLE_APPLICATION_CREDENTIALS en Render.');
-  } else {
-    credential = applicationDefault();
-  }
-  const auth = getAuth(initializeApp({ projectId: FIREBASE_PROJECT_ID, credential }));
-  ownerSession = createOwnerSession({ auth, ownerUid, webKey, secure: appOrigin.protocol === 'https:', httpError });
-  store = realtimeStore(new URL('/finanzas/v1.json', database), async () => {
-    try {
-      return (await credential.getAccessToken()).access_token;
-    } catch (error) {
-      const reason = error.response?.data?.error;
-      if (reason === 'invalid_grant' || reason === 'invalid_client') {
-        throw new Error('Google rechazó la credencial de Firebase. Verifica que la clave sea nueva y esté activa y que la cuenta de servicio esté habilitada.');
-      }
-      throw new Error('No se pudo autenticar la cuenta de servicio de Firebase. Revisa la credencial configurada.');
-    }
-  });
+if (cloud) {
+  const options = { secure: appOrigin.protocol === 'https:', httpError, renderOrigin };
+  ({ store, ownerSession } = backend === 'supabase' ? createSupabaseBackend(process.env, options) : await createFirebaseBackend(process.env, options));
 }
 
 // ---------- Almacenamiento ----------
@@ -117,6 +71,7 @@ function freshDb() {
     accounts: [defaultEfectivo('COP')],
     transfers: [],
     transactions: [],
+    notificationReviews: [],
     budgets: {},
     plans: [],
     recurring: [],
@@ -173,6 +128,7 @@ function hydrate(saved) {
   }
   const recurring = saved.recurring.map((rule) => normalizeRecurringSchedule(rule, saved.transactions));
   return { ...initial, ...saved, settings, accounts, transfers, recurring, plans: Array.isArray(saved.plans) ? saved.plans : [],
+    notificationReviews: Array.isArray(saved.notificationReviews) ? saved.notificationReviews : [],
     assistant: normalizeAssistant(saved.assistant) };
 }
 
@@ -186,7 +142,7 @@ if (!existing) await store.save(db);
 let dirty = false;
 function save() { dirty = true; }
 let pending = Promise.resolve();
-function operation(fn) {
+function operation(fn, afterSave) {
   const task = pending.then(async () => {
     if (store.needsLoad) db = hydrate(await store.load());
     const before = structuredClone(db);
@@ -194,6 +150,7 @@ function operation(fn) {
     try {
       const result = await fn();
       if (dirty) await store.save(db);
+      afterSave?.(result);
       return result;
     } catch (e) {
       db = before;
@@ -1011,7 +968,12 @@ function summaryLine(tx) {
 function notificationIngested(state, notificationId) {
   if (!notificationId) return false;
   return state.transactions.some((t) => t.notificationId === notificationId)
-    || state.transfers.some((t) => t.notificationId === notificationId);
+    || state.transfers.some((t) => t.notificationId === notificationId)
+    || state.notificationReviews.some((entry) => entry.notificationId === notificationId);
+}
+
+function needsNotificationCard(item) {
+  return (item.creditAction === 'purchase' && !item.accountId) || (item.creditAction === 'payment' && !item.toAccountId);
 }
 
 // Campos que solo puede fijar la interfaz con sesión o el propio servidor. Un texto de WhatsApp, Atajos o una
@@ -1140,13 +1102,14 @@ function publicState() {
     transfers: db.transfers.map((tr) => ({ ...tr, amountBase: tr.toCurrency === db.settings.baseCurrency
       ? tr.toAmount : convertSync(tr.amount, tr.fromCurrency, db.settings.baseCurrency, db.rates) })),
     transactions: db.transactions,
+    notificationReviews: db.notificationReviews.filter((entry) => entry.item).map(({ id, item }) => ({ id, item })),
     budgets: db.budgets,
     plans: db.plans,
     recurring: db.recurring,
     lists: db.lists.map(({ code, name, members, expenses }) => ({ code, name, members: members.length, total: expenses.filter((e) => !e.settlement).reduce((s, e) => s + e.amount, 0) })),
     categories: allCategories(),
     customCategories: db.settings.customCategories || { expense: [], income: [] },
-    cloud: firebase,
+    cloud,
     storage: store.stats(),
     ai: Boolean(aiProviderName()),
     aiProvider: aiProviderName(),
@@ -1233,6 +1196,29 @@ async function api(req, res, url) {
 
   if (p === '/api/state' && M === 'GET') return send(res, 200, publicState());
   if (p === '/api/settings/token' && M === 'GET') return send(res, 200, { token: db.settings.token });
+
+  if ((m = p.match(/^\/api\/notification-reviews\/([a-f0-9]+)$/)) && ['POST', 'DELETE'].includes(M)) {
+    const index = db.notificationReviews.findIndex((entry) => entry.id === m[1] && entry.item);
+    if (index < 0) throw httpError(404, 'Este aviso ya fue revisado.');
+    const entry = db.notificationReviews[index];
+    if (M === 'DELETE') {
+      // Conserva solo el identificador para que un reintento offline no reabra el aviso.
+      if (entry.notificationId) db.notificationReviews[index] = { notificationId: entry.notificationId };
+      else db.notificationReviews.splice(index, 1);
+    } else {
+      const { cardId } = await readJson(req);
+      const card = db.accounts.find((a) => a.id === cardId && a.type === 'credito');
+      if (!card) throw httpError(400, 'Selecciona una tarjeta de crédito.');
+      const item = { ...entry.item };
+      if (item.creditAction === 'payment') item.toAccountId = card.id;
+      else item.accountId = card.id;
+      const result = await commitIngest([item], 'notificacion', 'bank', { text: item.description });
+      if (entry.notificationId) result.saved[0].notificationId = entry.notificationId;
+      db.notificationReviews.splice(index, 1);
+    }
+    save();
+    return send(res, 200, { ok: true });
+  }
 
   // Conversación del asistente: se conserva al recargar y se puede empezar de nuevo sin perder la memoria
   if (p === '/api/assistant' && M === 'GET') return send(res, 200, assistantView());
@@ -1573,7 +1559,7 @@ async function api(req, res, url) {
   }
   if ((m = p.match(/^\/api\/lists\/(\w+)$/))) {
     const list = findList(m[1]);
-    if (M === 'GET') return send(res, 200, { ...list, baseCurrency: db.settings.baseCurrency, cloud: firebase });
+    if (M === 'GET') return send(res, 200, { ...list, baseCurrency: db.settings.baseCurrency, cloud });
     if (M === 'DELETE') { db.lists = db.lists.filter((l) => l !== list); save(); return send(res, 200, { ok: true }); }
   }
   if ((m = p.match(/^\/api\/lists\/(\w+)\/members$/)) && M === 'POST') {
@@ -1782,10 +1768,10 @@ function serveStatic(req, res, url) {
 }
 
 async function sessionRoute(req, res, pathname, clientIp) {
-  if (!firebase) throw httpError(404, 'Ruta no encontrada');
+  if (!cloud) throw httpError(404, 'Ruta no encontrada');
   if (req.headers['x-finanzas-request'] !== '1') throw httpError(403, 'Solicitud no permitida');
   if (pathname === '/api/session/logout') {
-    const cookies = await ownerSession.logout();
+    const cookies = await ownerSession.logout(req.headers.cookie);
     return send(res, 200, { ok: true }, { 'Set-Cookie': cookies });
   }
   rateLimiter.check(`login:${clientIp}`, 10, 15 * 60_000);
@@ -1796,7 +1782,7 @@ async function sessionRoute(req, res, pathname, clientIp) {
 
 function needsRatesPrewarm(pathname) {
   return ['/api/accounts', '/api/credit-cards', '/api/transactions', '/api/transfers', '/api/settings', '/api/import', '/api/import/preview', '/api/recurring', '/api/demo'].includes(pathname)
-    || /^\/api\/(?:transactions|transfers)\//.test(pathname) || /^\/api\/recurring\/\w+\/payments$/.test(pathname);
+    || /^\/api\/(?:transactions|transfers|notification-reviews)\//.test(pathname) || /^\/api\/recurring\/\w+\/payments$/.test(pathname);
 }
 
 const server = http.createServer({ requestTimeout: 30000 }, async (req, res) => {
@@ -1821,7 +1807,7 @@ const server = http.createServer({ requestTimeout: 30000 }, async (req, res) => 
       if (req.method === 'POST' && ['/api/session/login', '/api/session/logout'].includes(url.pathname)) {
         return await sessionRoute(req, res, url.pathname, clientIp);
       }
-      if (firebase && !(url.pathname === '/api/ingest' && req.method === 'POST')) {
+      if (cloud && !(url.pathname === '/api/ingest' && req.method === 'POST')) {
         const cookies = await ownerSession.authenticate(req.headers.cookie);
         if (cookies) res.setHeader('Set-Cookie', cookies);
       }
@@ -1870,14 +1856,23 @@ const server = http.createServer({ requestTimeout: 30000 }, async (req, res) => 
             const { fresh, duplicateCount } = seenIngestNotifications.filterDuplicates(resolved, dedupKey);
             if (!fresh.length && duplicateCount > 0) return null;
             finalItems = fresh;
+            // El analizador bancario local devuelve una sola compra o abono cuando reconoce la mención de tarjeta.
+            if (fresh.length === 1 && needsNotificationCard(fresh[0])) {
+              db.notificationReviews.push({ id: uid(), notificationId, item: fresh[0] });
+              save();
+              return { pendingReview: true, saved: [], message: 'Elige la tarjeta del aviso en Ajustes → Automatizaciones.', remember: fresh, dedupKey };
+            }
           }
-          const result = await commitIngest(finalItems, source, mode, { text: [title, rawText].filter(Boolean).join(' ') });
+          const result = await commitIngest(finalItems, source, mode, { text });
           // El identificador queda guardado con el movimiento: sobrevive a reinicios y a reintentos tardíos
           if (notificationId) for (const saved of result.saved) saved.notificationId = notificationId;
-          if (mode === 'bank' && result.saved.length) seenIngestNotifications.remember(finalItems, dedupKey);
+          if (mode === 'bank' && result.saved.length) Object.assign(result, { remember: finalItems, dedupKey });
           return result;
+        }, (result) => {
+          if (result?.remember) seenIngestNotifications.remember(result.remember, result.dedupKey);
         });
         if (!out) return duplicateReply();
+        if (out.pendingReview) return send(res, 202, { ok: true, count: 0, pendingReview: true, message: out.message, items: [] });
         return send(res, 200, { ok: true, count: out.saved.length, message: out.message, items: out.saved });
       }
       // Probador de notificaciones: analiza fuera del candado (la IA puede tardar) y valida igual que el registro real, sin guardar
@@ -1897,7 +1892,7 @@ const server = http.createServer({ requestTimeout: 30000 }, async (req, res) => 
         const resolved = applyNotificationAccountFallback(out.items, { title, app: appPkg, accounts: snap.accounts });
         let prepared = [];
         let error = '';
-        try { prepared = prepareIngestItems(resolved, 'bank', snap, { text: [title, rawText].filter(Boolean).join(' ') }); } catch (e) { error = e.status ? e.message : 'No se podría registrar.'; prepared = resolved; }
+        try { prepared = prepareIngestItems(resolved, 'bank', snap, { text }); } catch (e) { error = e.status ? e.message : 'No se podría registrar.'; prepared = resolved; }
         const name = (id) => snap.accounts.find((a) => a.id === id)?.name;
         const items = prepared.map((it) => {
           if (it.creditAction === 'payment') {
@@ -1913,7 +1908,8 @@ const server = http.createServer({ requestTimeout: 30000 }, async (req, res) => 
             currency: it.currency || acc?.currency || snap.settings.baseCurrency,
           };
         });
-        return send(res, 200, { ok: true, engine: out.engine, ignored: items.length === 0, items, ...(error ? { error } : {}) });
+        return send(res, 200, { ok: true, engine: out.engine, ignored: items.length === 0, items,
+          ...(resolved.some(needsNotificationCard) ? { pendingReview: true } : error ? { error } : {}) });
       }
       if (url.pathname === '/api/parse' && req.method === 'POST') {
         const { text } = await readJson(req);

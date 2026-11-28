@@ -389,8 +389,8 @@ test('notificaciones con tarjeta de crédito ocupan cupo, avisan el sobrecupo y 
     assert.equal(state.accounts.find((a) => a.id === cash.id).balance, 500000);
 
     const unknown = await ingest('Compraste $5.000 en D1 con tu T.Cred *0000');
-    assert.equal(unknown.status, 400);
-    assert.match((await unknown.json()).error, /últimos 4 dígitos/);
+    assert.equal(unknown.status, 202);
+    assert.equal((await unknown.json()).pendingReview, true);
 
     const withDebt = await fetch(app.url + '/api/accounts/' + card.id, { method: 'DELETE', headers: { 'X-Finanzas-Request': '1' } });
     assert.equal(withDebt.status, 409);
@@ -1304,12 +1304,15 @@ test('notificaciones Android: detección por título/paquete, deduplicación en 
 test('notificaciones simultáneas del mismo aviso se guardan una vez y los ingresos del banco no se rechazan', { timeout: 25000 }, async () => {
   const { createServer: createHttpServer } = await import('node:http');
   // Proveedor de IA simulado y lento: abre la ventana en la que dos envíos simultáneos pasaban el filtro
+  const inputs = [];
   const provider = createHttpServer((req, res) => {
     let body = '';
     req.on('data', (chunk) => { body += chunk; });
     req.on('end', () => setTimeout(() => {
       // Para la nómina responde con la tarjeta como cuenta: el servidor no debe cargar un ingreso a una tarjeta
-      const salary = /NOMINA/.test(JSON.parse(body).input || '');
+      const input = JSON.parse(body).input;
+      inputs.push(input);
+      const salary = /NOMINA/.test(input);
       const items = [salary
         ? { type: 'income', amount: 1200000, currency: 'COP', description: 'Nomina empresa', category: 'Salario', date: '2026-11-27', tags: [], account: 'Visa', fromAccount: '', toAccount: '' }
         : { type: 'expense', amount: 24500, currency: 'COP', description: 'Farmatodo', category: 'Salud', date: '2026-11-27', tags: [], account: 'Nequi', fromAccount: '', toAccount: '' }];
@@ -1331,8 +1334,18 @@ test('notificaciones simultáneas del mismo aviso se guardan una vez y los ingre
     }).then(async (r) => ({ status: r.status, ...(await r.json()) }));
 
     const notice = { app: 'com.nequi.MobileApp', title: 'Nequi', text: 'Pagaste $24.500 en Farmatodo.', notificationId: '0|com.nequi.mobileapp|7|null|1|1000' };
+    for (const alert of [
+      { title: 'Nequi', text: 'Tu compra por $85.000 fue rechazada en EXITO.' },
+      { title: 'Código de verificación', text: 'Para la compra de $85.000 usa 432981.' },
+      { title: 'Nequi', text: 'Tu clave dinámica para pagar $85.000 es 432981.' },
+    ]) {
+      assert.equal((await ingest(alert)).count, 0);
+      assert.equal((await app.call('/api/ingest/test', alert)).ignored, true);
+    }
+    assert.deepEqual(inputs, []);
     const both = await Promise.all([ingest(notice), ingest(notice)]);
     assert.deepEqual(both.map((r) => r.count).sort(), [0, 1]);
+    assert.ok(inputs.includes(notice.text));
     let state = await app.call('/api/state');
     assert.equal(state.transactions.length, 1);
     assert.equal(state.transactions[0].notificationId, notice.notificationId);
@@ -1349,6 +1362,7 @@ test('notificaciones simultáneas del mismo aviso se guardan una vez y los ingre
     const salary = await ingest({ app: 'com.bancolombia.aplicacionmovil', title: 'Bancolombia', text: 'Recibiste $1.200.000 de NOMINA EMPRESA', notificationId: 'nomina-1' });
     assert.equal(salary.status, 200);
     assert.equal(salary.count, 1);
+    assert.ok(inputs.some((input) => input.includes('NOMINA')));
     state = await app.call('/api/state');
     const income = state.transactions.find((t) => t.type === 'income');
     assert.equal(income.amount, 1200000);
@@ -1396,7 +1410,8 @@ test('la salida de la IA no cuela campos privilegiados y el probador avisa lo qu
 
     // El probador dice cuándo un aviso no se podría registrar
     const preview = await app.call('/api/ingest/test', { title: 'Banco', text: 'Compraste $50.000 en EXITO con tu T.Cred *9999', packageName: '' });
-    assert.ok(preview.items.length >= 1);
+    assert.equal(preview.pendingReview, true);
+    assert.equal(preview.items[0].accountId, '');
   } finally {
     if (app) await app.close();
     provider.close();
@@ -1419,11 +1434,11 @@ test('una notificación bancaria que coincide con un recurrente pendiente lo mar
     }).then((r) => r.json());
 
     // El probador lo anticipa sin guardar nada
-    const preview = await app.call('/api/ingest/test', { title: 'Nequi', text: 'Pagaste $1.200.000 a INMOBILIARIA ACME.', packageName: 'com.nequi.mobileapp' });
+    const preview = await app.call('/api/ingest/test', { title: 'Nequi', text: 'Pagaste $1.200.000 de arriendo a INMOBILIARIA ACME.', packageName: 'com.nequi.mobileapp' });
     assert.equal(preview.items[0].recurringDescription, 'Arriendo');
     assert.equal((await app.call('/api/state')).transactions.length, 0);
 
-    const paid = await ingest('Pagaste $1.200.000 a INMOBILIARIA ACME.', 'n-1');
+    const paid = await ingest('Pagaste $1.200.000 de arriendo a INMOBILIARIA ACME.', 'n-1');
     assert.equal(paid.count, 1);
     assert.match(paid.message, /Recurrente pagado/);
     let state = await app.call('/api/state');
