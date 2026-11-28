@@ -18,7 +18,27 @@ Abre <http://localhost:3000>. En modo local los datos se guardan en `data/db.jso
 
 En **Más → Ajustes → Datos** puedes descargar un respaldo JSON con tus movimientos, cuentas, planes, presupuestos, recurrentes, listas y preferencias. El respaldo no incluye el token de automatizaciones. Los datos de ejemplo solo pueden cargarse con un historial vacío.
 
-## Guardar todo en Firebase
+## Guardar todo en Supabase
+
+Con `DATA_BACKEND=supabase` los datos viven en Supabase Postgres y el inicio de sesión usa Supabase Auth. El historial completo se guarda en una fila de la tabla `finanzas_state`; una columna `version` impide que dos servidores se pisen los cambios.
+
+1. En [Supabase](https://supabase.com/dashboard) crea un proyecto dedicado a Bolsillo.
+2. En **SQL Editor**, ejecuta el contenido de `supabase/schema.sql`. Crea la tabla con RLS activo y sin políticas: las claves públicas no pueden leerla.
+3. En **Authentication → Sign In / Providers**, deja activo **Email** y desactiva **Allow new users to sign up**. En **Authentication → Users → Add user**, crea tu cuenta con correo y contraseña (marca *Auto Confirm User*) y copia su **UID**.
+4. En **Project Settings → API Keys**, copia la clave pública (`sb_publishable_…`, o la antigua `anon`) y la clave secreta (`sb_secret_…`, o la antigua `service_role`). La URL del proyecto está en **Project Settings → Data API**.
+5. En `.env` pon `DATA_BACKEND=supabase` y completa `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` (secreta), `SUPABASE_ANON_KEY` (pública) y `SUPABASE_OWNER_ID` (el UID). La clave secreta da acceso total a la base: déjala solo en el servidor.
+6. **Copia tus datos** antes del primer arranque con Supabase. Con las variables `FIREBASE_*` todavía en el `.env`:
+
+   ```bash
+   npm run migrar:supabase
+   ```
+
+   El script lee Firebase sin modificarlo, escribe en Supabase y comprueba que Supabase devuelve exactamente los mismos datos, incluido el token de automatizaciones. Se niega a sobrescribir una fila existente salvo con `--reemplazar`. También acepta un archivo: `npm run migrar:supabase -- --desde respaldo.json` (un respaldo descargado de la app no trae el token: genera uno nuevo después).
+7. Reinicia con `npm start` e inicia sesión con la cuenta de Supabase. Cuando todo esté verificado, puedes quitar las variables `FIREBASE_*`.
+
+La sesión se renueva sola durante un año desde la última renovación. **Cerrar sesión** revoca las sesiones en todos los dispositivos. Para el desarrollo local usa `DATA_BACKEND=local` o un proyecto de Supabase distinto al de producción.
+
+## Modo anterior: Firebase
 
 1. En [Firebase Console](https://console.firebase.google.com/), abre un proyecto dedicado a Bolsillo Financiero y crea una **Realtime Database** en modo bloqueado. En **Reglas**, publica el contenido de `database.rules.json` para bloquear el acceso directo desde el navegador.
 2. En **Authentication → Sign-in method**, habilita **Correo electrónico/contraseña**. En **Users**, crea la cuenta propietaria y copia su **UID**. No hay registro público en la app.
@@ -36,7 +56,7 @@ La integración está pensada para una app personal con un servidor Node activo:
 
 1. Sube a GitHub la rama con estos cambios, incluido `render.yaml`, `package-lock.json` y los iconos de `public/`. Mantén `.env`, el JSON de la cuenta de servicio y los respaldos fuera de Git.
 2. En el [panel de Render](https://dashboard.render.com/), elige **New → Blueprint**, conecta el repositorio, selecciona la rama y deja `render.yaml` como ruta del Blueprint. El archivo crea un **Web Service Free** con Node.js 24, `npm ci`, `npm start` y una comprobación de arranque en `/healthz`. [Guía de Blueprints](https://render.com/docs/infrastructure-as-code)
-3. Introduce estos cinco valores en el formulario de Render. Usa el mismo proyecto de Firebase que usa la app local para conservar tus datos.
+3. `render.yaml` ya usa Supabase: introduce `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `SUPABASE_ANON_KEY` y `SUPABASE_OWNER_ID` (ver «Guardar todo en Supabase»). Si sigues con el modo anterior de Firebase, cambia `DATA_BACKEND` a `firebase` e introduce estos cinco valores. Para desarrollar en local, no uses la misma base que producción.
 
    | Variable | Valor |
    | --- | --- |
@@ -199,8 +219,10 @@ server.js              Arranque, dominio contable, router HTTP y webhooks (sin f
 lib/parser.js          Analizador local de texto en español
 lib/ai.js              Integración con OpenAI y Gemini, analizador y asistente local
 lib/credit.js          Cálculo de cortes, cuotas, extractos y cupo de tarjetas de crédito
-lib/storage.js         Persistencia atómica local y Firebase Realtime Database (con estadísticas)
-lib/session.js         Autenticación y renovación de sesión propietaria con Firebase Auth
+lib/storage.js         Persistencia atómica local, Supabase (fila con versión) y Firebase Realtime Database
+lib/backends.js        Configuración de los backends en la nube (Supabase y Firebase)
+lib/supabase-session.js Sesión propietaria con Supabase Auth (JWT verificado con JWKS, renovación y cierre)
+lib/session.js         Sesión propietaria con Firebase Auth (modo anterior)
 lib/security.js        Cabeceras HTTP, CSRF, origen, lectura acotada, rate limiting e IP proxy
 lib/rates.js           Caché de tasas de cambio, conversión y formato monetario
 lib/csv.js             Exportación/importación CSV y protección contra inyección de fórmulas
@@ -209,6 +231,8 @@ lib/chat-drafts.js     Almacén LRU/TTL de borradores propuestos por el asistent
 lib/assistant-tools.js Resumen exacto y herramientas de consulta del asistente
 lib/assistant-ops.js   Cambios que el asistente puede proponer y su validación
 lib/demo.js            Generador de datos de ejemplo coherentes
+supabase/schema.sql    Tabla de Supabase para el historial (RLS activo, sin políticas)
+scripts/migrar-a-supabase.mjs Copia el historial de Firebase o de un archivo a Supabase y lo verifica
 public/plan-periods.js Módulo compartido entre servidor y cliente para períodos de planes
 public/                Interfaz web (PWA) y widget
 test/                  Pruebas unitarias, de integración y E2E: npm test

@@ -10,16 +10,14 @@ services:
       - key: NODE_VERSION
         value: "24.x"
       - key: DATA_BACKEND
-        value: firebase
+        value: supabase
       - key: TZ
         value: America/Bogota
-      - key: FIREBASE_PROJECT_ID
+      - key: SUPABASE_URL
         sync: false
-      - key: FIREBASE_DATABASE_URL
+      - key: SUPABASE_SERVICE_KEY
         sync: false
-      - key: FIREBASE_OWNER_UID
+      - key: SUPABASE_ANON_KEY
         sync: false
-      - key: FIREBASE_WEB_API_KEY
-        sync: false
-      - key: FIREBASE_SERVICE_ACCOUNT_JSON
+      - key: SUPABASE_OWNER_ID
         sync: false

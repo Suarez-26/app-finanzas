@@ -8,7 +8,8 @@
     "start": "node server.js",
     "test": "node --test",
     "vendor": "node scripts/vendor.mjs",
-    "eval:asistente": "node scripts/eval-assistant.mjs"
+    "eval:asistente": "node scripts/eval-assistant.mjs",
+    "migrar:supabase": "node scripts/migrar-a-supabase.mjs"
   },
   "dependencies": {
     "@formkit/auto-animate": "^0.10.2",
