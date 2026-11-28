@@ -38,6 +38,15 @@ Con `DATA_BACKEND=supabase` los datos viven en Supabase Postgres y el inicio de 
 
 La sesión se renueva sola durante un año desde la última renovación. **Cerrar sesión** revoca las sesiones en todos los dispositivos. Para el desarrollo local usa `DATA_BACKEND=local` o un proyecto de Supabase distinto al de producción.
 
+### Usar conectores de IA (Claude, ChatGPT, Antigravity) con Supabase
+
+Si ejecutas `supabase/schema.sql` en **SQL Editor**, tu proyecto queda preparado para conectar el **MCP / conector oficial de Supabase** en **Claude**, **ChatGPT** o **Antigravity**:
+
+- **Lectura clara:** vistas `bolsillo_resumen`, `bolsillo_cuentas`, `bolsillo_movimientos`, `bolsillo_transferencias`, `bolsillo_planes` y `bolsillo_recurrentes`.
+- **Escritura contable segura:** funciones `bolsillo_registrar_movimiento`, `bolsillo_transferir`, `bolsillo_eliminar_movimiento` y `bolsillo_ajustar_saldo` que insertan el movimiento y ajustan `accounts[].balance` en la misma transacción.
+- **Edición libre de cualquier sección:** si la IA actualiza directamente `finanzas_state.payload` (planes, presupuestos, categorías, listas, recurrentes), el trigger `finanzas_state_guard` valida el formato e incrementa `version` automáticamente.
+- **Refresco en vivo:** el servidor verifica `version` en caliente y la interfaz recarga sola al volver a la pestaña/ventana de Bolsillo sin reiniciar el servidor.
+
 ## Modo anterior: Firebase
 
 1. En [Firebase Console](https://console.firebase.google.com/), abre un proyecto dedicado a Bolsillo Financiero y crea una **Realtime Database** en modo bloqueado. En **Reglas**, publica el contenido de `database.rules.json` para bloquear el acceso directo desde el navegador.
