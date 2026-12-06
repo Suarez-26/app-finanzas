@@ -1326,6 +1326,7 @@ test('notificaciones simultáneas del mismo aviso se guardan una vez y los ingre
   try {
     app = await launch(root, '', { AI_PROVIDER: 'openai', OPENAI_API_KEY: 'test', OPENAI_BASE_URL: `http://127.0.0.1:${provider.address().port}/v1` });
     const nequi = await app.call('/api/accounts', { name: 'Nequi', type: 'billetera', currency: 'COP', balance: 100000 });
+    const bank = await app.call('/api/accounts', { name: 'Bancolombia', type: 'banco', currency: 'COP', balance: 200000 });
     await app.call('/api/credit-cards', { name: 'Visa', issuer: 'Bancolombia', limit: 1000000, cutDay: 15, payDay: 25 });
     const { token } = await app.call('/api/settings/token');
     const ingest = (payload) => fetch(app.url + '/api/ingest', {
@@ -1338,6 +1339,8 @@ test('notificaciones simultáneas del mismo aviso se guardan una vez y los ingre
       { title: 'Nequi', text: 'Tu compra por $85.000 fue rechazada en EXITO.' },
       { title: 'Código de verificación', text: 'Para la compra de $85.000 usa 432981.' },
       { title: 'Nequi', text: 'Tu clave dinámica para pagar $85.000 es 432981.' },
+      { title: 'Nequi', text: 'Tu código es 432981 para confirmar la compra de $85.000.' },
+      { title: 'Nequi', text: 'Tu compra de $85.000 no ha sido aprobada.' },
     ]) {
       assert.equal((await ingest(alert)).count, 0);
       assert.equal((await app.call('/api/ingest/test', alert)).ignored, true);
@@ -1365,8 +1368,13 @@ test('notificaciones simultáneas del mismo aviso se guardan una vez y los ingre
     assert.ok(inputs.some((input) => input.includes('NOMINA')));
     state = await app.call('/api/state');
     const income = state.transactions.find((t) => t.type === 'income');
-    assert.equal(income.amount, 1200000);
-    assert.notEqual(state.accounts.find((a) => a.id === income.accountId)?.type, 'credito');
+    assert.deepEqual([income.amount, income.accountId], [1200000, bank.id]);
+    assert.equal(state.accounts.find((a) => a.id === bank.id).balance, 1400000);
+    assert.equal(state.accounts.find((a) => a.id === 'efectivo').balance, 0);
+    assert.equal(state.accounts.find((a) => a.type === 'credito').creditStatus.debt, 0);
+    const manualText = 'Gasté 24.500 en Farmatodo';
+    assert.equal((await app.call('/api/parse', { text: manualText })).engine, 'ia');
+    assert.ok(inputs.includes(manualText));
   } finally {
     if (app) await app.close();
     provider.close();
@@ -1457,6 +1465,116 @@ test('una notificación bancaria que coincide con un recurrente pendiente lo mar
     await app.call('/api/transactions/' + tx.id, undefined, 'DELETE');
     state = await app.call('/api/state');
     assert.equal(state.recurring.find((r) => r.id === rent.id).nextDate, '2026-11-05');
+  } finally {
+    if (app) await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('cada aviso afecta solo sus cuentas, el cupo y el vencimiento correspondientes', { timeout: 30000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'finanzas-avisos-saldos-'));
+  let app;
+  try {
+    app = await launch(root, '', FAKE_CLOCK);
+    const bank = await app.call('/api/accounts', { name: 'Bancolombia', type: 'banco', balance: 500000 });
+    const wallet = await app.call('/api/accounts', { name: 'Nequi', type: 'billetera', balance: 100000 });
+    const card = await app.call('/api/credit-cards', { name: 'Visa', issuer: 'Bancolombia', last4: '1234', limit: 300000, cutDay: 15, payDay: 25 });
+    const bill = await app.call('/api/recurring', { type: 'expense', description: 'Plan de Claro', amount: 53900,
+      accountId: wallet.id, frequency: 'monthly', nextDate: '2026-11-10' });
+    const { token } = await app.call('/api/settings/token');
+    const ingest = async (notificationId, text, title = 'Bancolombia') => {
+      const res = await fetch(app.url + '/api/ingest', { method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+        body: JSON.stringify({ source: 'notificacion', notificationId, title, text }) });
+      assert.ok(res.ok, String(res.status));
+      return res.json();
+    };
+    let expected = { bank: 500000, wallet: 100000, debt: 0, expenses: 0, incomes: 0, transfers: 0, due: '2026-11-10', pending: 0 };
+    async function check(changes = {}) {
+      expected = { ...expected, ...changes };
+      const state = await app.call('/api/state');
+      const byId = (id) => state.accounts.find((a) => a.id === id);
+      const credit = byId(card.id).creditStatus;
+      assert.deepEqual({ bank: byId(bank.id).balance, wallet: byId(wallet.id).balance, debt: credit.debt,
+        expenses: state.transactions.filter((tx) => tx.type === 'expense').length,
+        incomes: state.transactions.filter((tx) => tx.type === 'income').length, transfers: state.transfers.length,
+        due: state.recurring.find((r) => r.id === bill.id).nextDate, pending: state.notificationReviews.length }, expected);
+      assert.equal(credit.available, 300000 - expected.debt);
+      assert.equal(byId('efectivo').balance, 0);
+      return state;
+    }
+    for (const msg of ['Tu compra por $53.900 en Claro fue rechazada.', 'Código de verificación para pagar $53.900 a Claro: 432981.']) {
+      assert.equal((await ingest('intento', msg)).count, 0);
+      await check();
+    }
+    await ingest('farmacia', 'Pagaste $53.900 en Farmatodo.');
+    const pharmacy = await check({ bank: 446100, expenses: 1 });
+    assert.equal(pharmacy.transactions[0].description, 'Farmatodo');
+    assert.equal(pharmacy.transactions[0].recurringId, undefined);
+
+    const smallPayment = 'Pago APROBADO por 2300 en X tienda el 11/11/2026 a las 09:45';
+    const approved = await ingest('nequi-sin-signo', smallPayment, 'Nequi');
+    assert.equal(approved.count, 1);
+    assert.deepEqual([approved.items[0].type, approved.items[0].accountId, approved.items[0].amount], ['expense', wallet.id, 2300]);
+    await check({ wallet: 97700, expenses: 2 });
+    assert.equal((await ingest('nequi-sin-signo', smallPayment, 'Nequi')).duplicate, true);
+    await check();
+
+    const transfer = 'Transferiste $100.000 de Bancolombia a tu cuenta Nequi.';
+    await ingest('traslado', transfer);
+    const moved = await check({ bank: 346100, wallet: 197700, transfers: 1 });
+    assert.deepEqual([moved.transfers[0].fromAccountId, moved.transfers[0].toAccountId], [bank.id, wallet.id]);
+    assert.equal((await ingest('traslado', transfer)).duplicate, true);
+    await check();
+    await ingest('nomina', 'Recibiste $30.000 de NOMINA EMPRESA.', 'Nequi');
+    await check({ wallet: 227700, incomes: 1 });
+
+    const unknown = 'Compraste $50.000 en EXITO con tu T.Cred *9999.';
+    assert.equal((await ingest('compra', unknown)).pendingReview, true);
+    const [review] = (await check({ pending: 1 })).notificationReviews;
+    await app.close();
+    app = await launch(root, '', FAKE_CLOCK);
+    assert.equal((await ingest('compra', unknown)).duplicate, true);
+    await check();
+    const path = '/api/notification-reviews/' + review.id;
+    await assert.rejects(app.call(path, { cardId: wallet.id }), /400/);
+    await check();
+    await app.call(path, { cardId: card.id });
+    await check({ expenses: 3, debt: 50000, pending: 0 });
+    await assert.rejects(app.call(path, { cardId: card.id }), /404/);
+    assert.equal((await ingest('compra', unknown)).duplicate, true);
+    await check();
+
+    const discard = 'Pagaste $10.000 a tu T.Cred *7777.';
+    assert.equal((await ingest('descartar', discard)).pendingReview, true);
+    const [unused] = (await check({ pending: 1 })).notificationReviews;
+    await app.call('/api/notification-reviews/' + unused.id, undefined, 'DELETE');
+    assert.equal((await ingest('descartar', discard)).duplicate, true);
+    await check({ pending: 0 });
+
+    await ingest('abono', 'Pagaste $20.000 a tu T.Cred *1234 desde Nequi.', 'Nequi');
+    await check({ wallet: 207700, debt: 30000, transfers: 2 });
+    await ingest('factura-anterior', 'Pagaste $53.900 en Claro el 09/11/2026.', 'Nequi');
+    await check({ wallet: 153800, expenses: 4 });
+    const claro = 'Compraste $53.900 en Claro con tu T.Cred *1234 a 3 cuotas.';
+    await ingest('factura', claro);
+    const paid = await check({ expenses: 5, debt: 83900, due: '2026-12-10' });
+    const payment = paid.transactions.find((tx) => tx.recurringId === bill.id);
+    assert.deepEqual([payment.accountId, payment.amount, payment.installments], [card.id, 53900, 3]);
+    assert.equal((await ingest('factura', claro)).duplicate, true);
+    await check();
+
+    const qrSms = { source: 'notificacion', app: 'com.google.android.apps.messaging', notificationId: 'sms-qr-prueba',
+      title: 'Bancolombia', text: 'Bancolombia: Pagaste $10,000.00 en Pago con QR desde tu cuenta el 10/11/2026 a las 08:41.' };
+    const deliverQr = () => fetch(app.url + '/api/ingest', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: JSON.stringify(qrSms) }).then(r => r.json());
+    const qrResult = await deliverQr();
+    assert.equal(qrResult.count, 1);
+    assert.deepEqual([qrResult.items[0].type, qrResult.items[0].accountId, qrResult.items[0].amount, qrResult.items[0].date],
+      ['expense', bank.id, 10000, '2026-11-10']);
+    await check({ bank: 336100, expenses: 6 });
+    assert.equal((await deliverQr()).duplicate, true);
+    await check();
   } finally {
     if (app) await app.close();
     await rm(root, { recursive: true, force: true });

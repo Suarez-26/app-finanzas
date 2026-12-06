@@ -1,11 +1,20 @@
 package com.bolsillo.listener
 
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.net.Uri
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
-import android.text.TextUtils
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -13,9 +22,10 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -30,6 +40,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var banksContainer: LinearLayout
     private lateinit var logsText: TextView
     private lateinit var seenPackagesText: TextView
+    private val onPrefsChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> refreshStatusAndLogs() }
+    private val allowTestNotice = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        if (allowed) postTestNotice()
+        else Prefs.appendLog(this, "Prueba de lectura", "Android no permitió mostrar el aviso de prueba")
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -42,8 +57,9 @@ class MainActivity : AppCompatActivity() {
         logsText = findViewById(R.id.tv_logs)
         seenPackagesText = findViewById(R.id.tv_seen_packages)
 
-        urlInput.setText(Prefs.getServerUrl(this))
+        urlInput.setText(serverUrl())
         tokenInput.setText(Prefs.getToken(this))
+        findViewById<Button>(R.id.btn_open_bolsillo).setOnClickListener { openFinances() }
 
         findViewById<Button>(R.id.btn_permission).setOnClickListener {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
@@ -56,10 +72,6 @@ class MainActivity : AppCompatActivity() {
                 "Reconexión solicitada. Si sigue desconectado, apaga y vuelve a encender el permiso.",
                 Toast.LENGTH_LONG,
             ).show()
-            lifecycleScope.launch {
-                delay(1500)
-                refreshStatusAndLogs()
-            }
         }
 
         findViewById<Button>(R.id.btn_save).setOnClickListener {
@@ -70,7 +82,64 @@ class MainActivity : AppCompatActivity() {
             if (saveConnectionIfSecure()) sendTestPing()
         }
 
+        findViewById<Button>(R.id.btn_test_listener).setOnClickListener {
+            if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                allowTestNotice.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else postTestNotice()
+        }
+
         renderBankCheckboxes()
+        if (savedInstanceState == null && intent.action == Intent.ACTION_MAIN) openFinances()
+    }
+
+    private fun serverUrl() = Prefs.getServerUrl(this).ifBlank { Prefs.DEFAULT_SERVER_URL }
+
+    private fun openFinances() {
+        val url = Uri.parse(serverUrl())
+        if (url.scheme != "https" || url.host.isNullOrBlank() || url.userInfo != null) {
+            urlInput.error = "Revisa y guarda la dirección HTTPS de Bolsillo"
+            return
+        }
+        val reader = PendingIntent.getActivity(this, 0,
+            Intent(this, MainActivity::class.java).setAction("com.bolsillo.listener.SETTINGS"),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val tab = CustomTabsIntent.Builder()
+            .addMenuItem(getString(R.string.reader_settings), reader)
+            .setShowTitle(true)
+            .build()
+        try {
+            tab.launchUrl(this, url)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "Activa Chrome u otro navegador para abrir Bolsillo", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun postTestNotice() {
+        val manager = getSystemService(NotificationManager::class.java)
+        val channel = "prueba_lectura"
+        manager.createNotificationChannel(NotificationChannel(channel, "Prueba de lectura", NotificationManager.IMPORTANCE_LOW))
+        if (!manager.areNotificationsEnabled() || manager.getNotificationChannel(channel).importance == NotificationManager.IMPORTANCE_NONE) {
+            Prefs.appendLog(this, "Prueba de lectura", "Activa las notificaciones de prueba de Bolsillo Listener en Android")
+            return
+        }
+        val notice = Notification.Builder(this, channel)
+            .setSmallIcon(R.drawable.ic_launcher)
+            .setContentTitle("Prueba de lectura de Bolsillo")
+            .setContentText("Este aviso comprueba el lector del celular.")
+            .setTimeoutAfter(30000)
+            .build()
+        Prefs.appendLog(this, "Prueba de lectura", "Prueba iniciada · esperando que Android entregue el aviso al lector")
+        manager.notify(BankNotificationListenerService.TEST_TAG, 1, notice)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        Prefs.observe(this, onPrefsChanged)
+    }
+
+    override fun onStop() {
+        Prefs.stopObserving(this, onPrefsChanged)
+        super.onStop()
     }
 
     override fun onResume() {
@@ -131,8 +200,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun isNotificationAccessEnabled(): Boolean {
         val cn = ComponentName(this, BankNotificationListenerService::class.java)
-        val flat = Settings.Secure.getString(contentResolver, "enabled_notification_listeners")
-        return !TextUtils.isEmpty(flat) && flat.contains(cn.flattenToString())
+        if (Build.VERSION.SDK_INT >= 27) return getSystemService(NotificationManager::class.java).isNotificationListenerAccessGranted(cn)
+        return Settings.Secure.getString(contentResolver, "enabled_notification_listeners").orEmpty()
+            .split(':').any { ComponentName.unflattenFromString(it) == cn }
     }
 
     private fun sendTestPing() {

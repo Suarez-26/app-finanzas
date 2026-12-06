@@ -1,6 +1,7 @@
 package com.bolsillo.listener
 
 import android.content.Context
+import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -13,6 +14,7 @@ data class BankPackageOption(
 )
 
 object Prefs {
+    const val DEFAULT_SERVER_URL = "https://santiagofinanzas.win"
     private const val FILE = "bolsillo_listener_prefs"
     private const val KEY_URL = "server_url"
     private const val KEY_TOKEN = "token"
@@ -49,6 +51,12 @@ object Prefs {
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+
+    fun observe(context: Context, listener: SharedPreferences.OnSharedPreferenceChangeListener) =
+        prefs(context).registerOnSharedPreferenceChangeListener(listener)
+
+    fun stopObserving(context: Context, listener: SharedPreferences.OnSharedPreferenceChangeListener) =
+        prefs(context).unregisterOnSharedPreferenceChangeListener(listener)
 
     fun normalizeServerUrl(raw: String): String {
         var value = raw.trim().trimEnd('/')
@@ -122,13 +130,18 @@ object Prefs {
         // Las apps de mensajes guardan las activadas; las de bancos, las desactivadas
         val listed = if (isOptIn(packageName)) enabled else !enabled
         if (listed) current.add(packageName)
-        prefs(context).edit().putStringSet(key, current).apply()
+        val editor = prefs(context).edit().putStringSet(key, current)
+        if (isOptIn(packageName) && enabled) editor.putLong("enabled_at_$packageName", System.currentTimeMillis())
+        editor.apply()
     }
+
+    fun smsEnabledAt(context: Context, pkg: String): Long = prefs(context).getLong("enabled_at_$pkg", 0L)
 
     fun isPackageAllowed(context: Context, packageName: String): Boolean {
         return getEnabledPackages(context).any { it.equals(packageName, ignoreCase = true) }
     }
 
+    @Synchronized
     fun appendLog(context: Context, title: String, status: String) {
         val fmt = SimpleDateFormat("dd/MM HH:mm:ss", Locale.getDefault())
         val entry = JSONObject()

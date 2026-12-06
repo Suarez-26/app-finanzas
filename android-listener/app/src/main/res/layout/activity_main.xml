@@ -13,9 +13,15 @@
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="@string/app_name"
+            android:text="@string/reader_settings"
             android:textSize="24sp"
             android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/btn_open_bolsillo"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/open_bolsillo" />
 
         <TextView
             android:id="@+id/tv_permission_status"
@@ -44,6 +50,12 @@
                 android:layout_height="wrap_content"
                 android:text="@string/btn_reconnect" />
         </LinearLayout>
+
+        <Button
+            android:id="@+id/btn_test_listener"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/btn_test_listener" />
 
         <EditText
             android:id="@+id/et_server_url"

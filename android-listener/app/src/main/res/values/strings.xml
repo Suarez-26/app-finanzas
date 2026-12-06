@@ -1,5 +1,7 @@
 <resources>
-    <string name="app_name">Bolsillo Listener</string>
+    <string name="app_name">Bolsillo</string>
+    <string name="reader_settings">Lector de notificaciones</string>
+    <string name="open_bolsillo">Abrir mis finanzas</string>
     <string name="listener_service_name">Bolsillo · Lector bancario</string>
     <string name="btn_enable_permission">Activar permiso de notificaciones</string>
     <string name="btn_reconnect">Reconectar servicio</string>
@@ -7,6 +9,7 @@
     <string name="hint_token">Token Bearer (desde Más → Ajustes → Automatizaciones)</string>
     <string name="btn_save">Guardar</string>
     <string name="btn_test">Probar conexión</string>
+    <string name="btn_test_listener">Probar lectura en este celular</string>
     <string name="label_banks">Apps y bancos permitidos</string>
     <string name="label_logs">Últimos envíos</string>
     <string name="label_seen_packages">Últimas apps vistas (fuera de la lista)</string>

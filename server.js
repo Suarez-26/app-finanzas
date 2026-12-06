@@ -561,6 +561,7 @@ async function addTransactions(items, source) {
       if (it?.recurringId) {
         const { transaction } = await recordRecurringPayment(it.recurringId, {
           dueDate: it.recurringDueDate, date: it.date, amount: it.amount, currency: it.currency,
+          installments: it.installments,
           ...(it.recurringAccountId !== undefined ? { accountId: it.recurringAccountId } : {}),
         });
         built.push(transaction);
@@ -623,7 +624,7 @@ async function buildRecurring(input, previous) {
 }
 
 /** accountId (opcional) es la cuenta que de verdad pagó, por ejemplo la que informa una notificación; sin ella se usa la del recurrente. */
-async function markRecurringPaid(rule, { dueDate, date = isoDate(new Date()), amount = rule.amount, currency = rule.currency, accountId }) {
+async function markRecurringPaid(rule, { dueDate, date = isoDate(new Date()), amount = rule.amount, currency = rule.currency, accountId, installments = 1 }) {
   if (!validDate(dueDate)) throw httpError(400, 'Indica la fecha programada.');
   const previous = db.transactions.find((t) => t.recurringId === rule.id && (t.recurringDueDate || t.date) === dueDate);
   if (previous) return { rule, transaction: previous };
@@ -633,7 +634,7 @@ async function markRecurringPaid(rule, { dueDate, date = isoDate(new Date()), am
   if (dueDate > today) throw httpError(409, 'Puedes registrar el pago a partir de la fecha programada.');
   if (!validDate(date) || date > today) throw httpError(400, 'Elige una fecha de pago válida, hasta hoy.');
   if (!Object.hasOwn(FALLBACK_RATES, currency)) throw httpError(400, 'Elige una moneda disponible.');
-  const tx = await buildTx({ ...rule, amount, currency, date, ...(accountId !== undefined ? { accountId } : {}) }, 'recurrente');
+  const tx = await buildTx({ ...rule, amount, currency, date, installments, ...(accountId !== undefined ? { accountId } : {}) }, 'recurrente');
   tx.recurringId = rule.id;
   tx.recurringDueDate = dueDate;
   db.transactions.push(tx);
@@ -1766,7 +1767,9 @@ function serveStatic(req, res, url) {
   if (!file.startsWith(PUBLIC + path.sep)) return send(res, 403, 'Prohibido');
   fs.readFile(file, (err, data) => {
     if (err) return send(res, 404, 'No encontrado');
-    res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+    const download = rel === '/descargas/Bolsillo.apk';
+    res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': download ? 'application/vnd.android.package-archive' : MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache',
+      ...(download ? { 'Content-Disposition': 'attachment; filename="Bolsillo.apk"', 'Content-Length': data.length } : {}) });
     res.end(data);
   });
 }

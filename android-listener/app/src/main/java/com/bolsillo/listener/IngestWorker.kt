@@ -29,7 +29,10 @@ class IngestWorker(
 
         return when (sendNotification(applicationContext, pkg, title, text, notificationId, runAttemptCount)) {
             SendOutcome.SUCCESS -> Result.success()
-            SendOutcome.RETRY -> if (runAttemptCount < 4) Result.retry() else Result.failure()
+            SendOutcome.RETRY -> if (runAttemptCount < 4) {
+                Prefs.appendLog(applicationContext, pkg, "Pendiente de reintento")
+                Result.retry()
+            } else Result.failure()
             SendOutcome.FAILURE -> Result.failure()
         }
     }
@@ -46,16 +49,40 @@ class IngestWorker(
             RegexOption.IGNORE_CASE,
         )
 
-        fun hasMoneyAmount(text: String): Boolean = MONEY_AMOUNT.containsMatchIn(text)
+        private val APPROVED_AMOUNT = Regex(
+            """(\b(?:pago\s+aprobado|compra\s+aprobada)\s+por\s+)(\d{1,12})(?=\s+(?:en|a|el)\b|[.!]?\s*$)""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        fun hasMoneyAmount(text: String): Boolean = MONEY_AMOUNT.containsMatchIn(text) || APPROVED_AMOUNT.containsMatchIn(text)
+
+        fun paymentText(title: String, bodies: List<String>): String {
+            val body = bodies.firstOrNull { hasMoneyAmount(it) } ?: bodies.firstOrNull { it.isNotBlank() }.orEmpty()
+            val combined = listOf(title, body).filter { it.isNotBlank() }.distinct().joinToString(" ")
+            // Si la frase está repartida entre título y cuerpo, conservarla completa.
+            val approved = APPROVED_AMOUNT.find(combined)
+            if (approved != null) {
+                val digits = approved.groups[2]!!
+                return combined.replaceRange(digits.range, "$" + digits.value)
+            }
+            return if (hasMoneyAmount(body)) body else combined
+        }
 
         // Misma regla que isUnconfirmedBankNotice en el servidor. También cubre reintentos encolados antes de actualizar.
-        private val UNCONFIRMED = Regex(
-            """\b(?:rechazad[ao]|declinad[ao]|denegad[ao]|fallid[ao]|no (?:fue |se (?:ha )?)?(?:aprobad[ao]|autorizad[ao]|exitos[ao]|realizo|completo|pudo (?:realizar|completar|procesar))|fondos insuficientes|otp|clave dinamica|(?:clave|codigo|contrasena) (?:de (?:verificacion|seguridad|confirmacion|autenticacion|un solo uso)|para (?:validar|verificar|autorizar|confirmar)|temporal)|(?:verifica|autoriza|confirma) (?:tu|la|esta) (?:compra|transaccion|operacion|transferencia))\b""",
+        private val NOT_APPROVED = Regex(
+            """\b(?:rechazad[ao]|declinad[ao]|denegad[ao]|fallid[ao]|no (?:fue |ha sido |se (?:ha )?)?(?:aprobad[ao]|autorizad[ao]|exitos[ao]|realizo|completo|pudo (?:realizar|completar|procesar))|pendiente de (?:aprobacion|autorizacion|confirmacion)|fondos insuficientes)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val VERIFICATION = Regex(
+            """\b(?:otp|clave dinamica|(?:clave|codigo|contrasena) (?:de (?:verificacion|seguridad|confirmacion|autenticacion|un solo uso)|para (?:validar|verificar|autorizar|confirmar)|temporal)|(?:tu|su) (?:clave|codigo) (?:es\s*:?\s*)?\d{4,8}\b|(?:verifica|autoriza|confirma) (?:tu|la|esta) (?:compra|transaccion|operacion|transferencia))\b""",
             RegexOption.IGNORE_CASE,
         )
         private val DIACRITICS = Regex("""\p{M}+""")
-        fun isUnconfirmed(text: String): Boolean =
-            UNCONFIRMED.containsMatchIn(Normalizer.normalize(text, Normalizer.Form.NFD).replace(DIACRITICS, ""))
+        private val SPACES = Regex("""\s+""")
+        fun isUnconfirmed(text: String): Boolean {
+            val notice = Normalizer.normalize(text, Normalizer.Form.NFD).replace(DIACRITICS, "").replace(SPACES, " ")
+            return NOT_APPROVED.containsMatchIn(notice) || VERIFICATION.containsMatchIn(notice)
+        }
 
         suspend fun sendNotification(
             context: Context,

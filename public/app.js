@@ -1797,8 +1797,15 @@ function viewAjustes() {
         <label>Dirección de entrada<input readonly value="${esc(origin)}/api/ingest" data-select-on-focus></label>
         <label>Token secreto<span class="row nowrap token-row"><input readonly id="token" type="password" value="${MASKED_TOKEN}"><button type="button" class="btn small" data-action="token-show" aria-pressed="false">${ico('eye')} Ver</button><button type="button" class="btn small" data-action="token-copy">${ico('copy')} Copiar</button></span></label>
       </div>
-      <details><summary>Android: notificaciones bancarias (App nativa o MacroDroid)</summary><ol>
-        <li><strong>App nativa de Bolsillo (recomendada):</strong> abre el proyecto <code>android-listener/</code> en Android Studio o genera el APK con <code>gradle wrapper &amp;&amp; ./gradlew assembleDebug</code>, instálalo en tu celular, pega la dirección de entrada y tu token, y activa el acceso a notificaciones.</li>
+      <h3>Bolsillo para Android</h3>
+      <p>Instala Bolsillo en tu celular para registrar pagos desde las notificaciones de tus bancos.</p>
+      <div class="row section-buttons">
+        <a class="btn small primary" href="/descargas/Bolsillo.apk" download="Bolsillo.apk">Descargar para Android</a>
+        ${/Android/i.test(navigator.userAgent) ? '<a class="btn small" href="intent://lector#Intent;scheme=bolsillo;package=com.bolsillo.listener;end">Configurar lector instalado</a>' : ''}
+      </div>
+      <details><summary>Configurar notificaciones en Android</summary><ol>
+        <li>Abre la descarga en Chrome y elige Instalar o Actualizar. En Bolsillo, abre el menú de tres puntos y toca «Lector de notificaciones».</li>
+        <li>En la primera instalación, guarda la dirección de entrada y el token de esta pantalla. Activa el acceso a las notificaciones y elige las apps de las que quieres registrar movimientos.</li>
         <li><strong>Alternativa con MacroDroid / Tasker:</strong> crea una regla con disparador «Notificación recibida» de tu banco y acción «HTTP POST» a la dirección de entrada con cabecera <code>Authorization: Bearer TU_TOKEN</code>.</li>
         <li>Cuerpo JSON: <code>{"source":"notificacion","title":"[título]","text":"[texto de la notificación]"}</code>.</li>
       </ol></details>

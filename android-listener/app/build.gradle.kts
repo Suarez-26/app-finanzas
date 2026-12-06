@@ -11,8 +11,8 @@ android {
         applicationId = "com.bolsillo.listener"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 4
+        versionName = "1.1.0"
     }
 
     buildTypes {
@@ -24,6 +24,12 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+        create("sandbox") {
+            initWith(getByName("release"))
+            // Actualiza las instalaciones personales existentes, conservando su configuración.
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
         }
     }
 
@@ -37,9 +43,18 @@ android {
 }
 
 dependencies {
+    implementation("androidx.browser:browser:1.8.0")
+    testImplementation("junit:junit:4.13.2")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.work:work-runtime-ktx:2.10.0")
+}
+
+tasks.register<Copy>("prepareChromeInstall") {
+    dependsOn("assembleSandbox")
+    from(layout.buildDirectory.file("outputs/apk/sandbox/app-sandbox.apk"))
+    into(rootProject.projectDir.resolve("../public/descargas"))
+    rename { "Bolsillo.apk" }
 }

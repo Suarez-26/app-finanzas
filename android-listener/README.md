@@ -1,6 +1,6 @@
-# Bolsillo Listener — App Nativa Android (APK)
+# Bolsillo para Android
 
-App ligera en Kotlin para Android (`NotificationListenerService` + `WorkManager`) que lee las notificaciones entrantes de tus bancos o billeteras (Nequi, Bancolombia, Daviplata, Nu, Lulo, BBVA, Rappi, SMS, etc.) y las envía de forma segura a tu servidor de **Bolsillo** (`POST /api/ingest`).
+Bolsillo abre las finanzas en una pestaña personalizada del navegador. El lector procesa los avisos de las apps permitidas y envía los movimientos al servidor configurado mediante `POST /api/ingest`.
 
 ## Características incluidas
 
@@ -10,35 +10,12 @@ App ligera en Kotlin para Android (`NotificationListenerService` + `WorkManager`
 3. **Deduplicación y detección automática de cuenta:** envía `app`, `title`, `text` y `notificationId` para que el backend identifique la cuenta/tarjeta (por título o paquete) y evite dobles registros si llega Push + SMS del mismo pago.
 4. **Prueba de conexión integrada:** el botón **Probar conexión** envía una clave dinámica simulada para verificar URL y token sin crear movimientos reales en tu presupuesto.
 
-## Cómo compilar el archivo `.apk`
+## Instalación desde Chrome en sandbox
 
-Este repositorio ya incluye la estructura completa del proyecto Gradle Kotlin DSL (`android-listener/`).
+Con JDK 21, desde `android-listener`, ejecuta `.\gradlew.bat :app:prepareChromeInstall :app:testSandboxUnitTest`. Gradle genera un APK sin depuración, lo firma con la clave local de pruebas y lo copia a `public/descargas/Bolsillo.apk`. Para actualizar una instalación existente se necesita la misma clave de firma.
 
-### Opción A — Con Android Studio (recomendada)
+En el servidor que ejecuta esta versión, abre **Más → Ajustes → Automatizaciones → Descargar para Android** desde Chrome. Para compartir únicamente el instalador desde un PC, ejecuta `node scripts/serve-android.mjs DIRECCION_IPV4_DEL_PC` desde la raíz. Abre la dirección que imprime el comando desde el celular conectado a la misma Wi-Fi. La descarga estará disponible mientras el servidor esté en ejecución.
 
-1. Abre **Android Studio** y elige **Open**.
-2. Selecciona la carpeta `app-finanzas/android-listener`.
-3. Espera a que Android Studio descargue el Gradle Wrapper y sincronice dependencias.
-4. Ve a **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
-5. El APK quedará en `android-listener/app/build/outputs/apk/debug/app-debug.apk`.
+Abre el APK y elige **Actualizar** si ya tienes Bolsillo Listener. El acceso directo se llama **Bolsillo**. Abre las finanzas del servidor HTTPS guardado, o de `https://santiagofinanzas.win` en la primera instalación. El navegador gestiona la sesión web.
 
-### Opción B — Desde terminal con Gradle instalado
-
-```bash
-cd app-finanzas/android-listener
-gradle wrapper
-./gradlew assembleDebug
-```
-
-El APK generado quedará en `app/build/outputs/apk/debug/app-debug.apk`.
-
-## Instalación y configuración en el celular
-
-1. Instala `app-debug.apk` en tu Android (habilitando *Instalar apps de origen desconocido* si te lo solicita).
-2. En Bolsillo Web ve a **Más → Ajustes → Automatizaciones** y copia tu **Token secreto** (y prueba notificaciones desde el panel **Probar lector de notificaciones**).
-3. En **Bolsillo Listener**:
-   - Pega la **URL base** de tu servidor Bolsillo (ej. `https://tu-dominio.com` o tu IP/túnel HTTPS local, sin `/api/ingest` al final).
-   - Pega tu **Token Bearer**.
-   - Toca **Guardar** y luego **Probar conexión**.
-   - Toca **Activar permiso de notificaciones** y habilita **Bolsillo · Lector bancario** en los ajustes de Android.
-   - *(Tip en Xiaomi/Samsung/Huawei)*: en ajustes de batería de Android, marca la app como **Sin restricciones** para que el sistema no cierre el servicio en segundo plano.
+En **⋮ → Lector de notificaciones** puedes revisar el permiso de Android, las apps permitidas y los últimos envíos. En una instalación nueva, copia el token de **Más → Ajustes → Automatizaciones**, guárdalo en el lector junto con la dirección del servidor y prueba la conexión. Las notificaciones de prueba permiten comprobar la lectura sin crear gastos.
