@@ -12,6 +12,7 @@ const config = {
 };
 
 test('el dispositivo recupera la sesión vencida tras reiniciar el servidor', async () => {
+  let revokedUid = null;
   const auth = {
     async createSessionCookie(idToken, { expiresIn }) {
       assert.equal(expiresIn, 5 * 24 * 60 * 60 * 1000);
@@ -27,6 +28,9 @@ test('el dispositivo recupera la sesión vencida tras reiniciar el servidor', as
       assert.equal(idToken, 'renovada');
       assert.equal(checkRevoked, true);
       return { uid: config.ownerUid };
+    },
+    async revokeRefreshTokens(uid) {
+      revokedUid = uid;
     },
   };
   const beforeRestart = createOwnerSession({
@@ -60,6 +64,27 @@ test('el dispositivo recupera la sesión vencida tras reiniciar el servidor', as
   const cleared = afterRestart.clear();
   assert.ok(cleared.every((header) => header.includes('Max-Age=0')));
   await assert.rejects(afterRestart.authenticate(requestCookies(cleared)), { status: 401 });
+  const loggedOut = await afterRestart.logout();
+  assert.equal(revokedUid, config.ownerUid);
+  assert.ok(loggedOut.every((header) => header.includes('Max-Age=0')));
+});
+
+test('logout tolera fallos al revocar tokens y login unifica el mensaje 401', async () => {
+  const auth = {
+    async revokeRefreshTokens() { throw new Error('Firebase caído'); },
+  };
+  let nextResponse;
+  const session = createOwnerSession({
+    ...config, auth,
+    request: async () => nextResponse,
+  });
+  const cleared = await session.logout();
+  assert.ok(cleared.every((header) => header.includes('Max-Age=0')));
+
+  nextResponse = Response.json({ error: { message: 'INVALID_PASSWORD' } }, { status: 400 });
+  await assert.rejects(session.login('a@example.com', 'mal'), { status: 401, message: 'Correo o contraseña incorrectos' });
+  nextResponse = Response.json({ idToken: 't', localId: 'otro-usuario', refreshToken: 'r' });
+  await assert.rejects(session.login('otro@example.com', 'bien'), { status: 401, message: 'Correo o contraseña incorrectos' });
 });
 
 test('la renovación rechaza cuentas revocadas y distingue una caída temporal de Firebase', async () => {

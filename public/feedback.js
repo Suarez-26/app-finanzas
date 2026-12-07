@@ -66,7 +66,7 @@ function toastStack() {
 export function notify(text, { type = 'success', action, duration } = {}) {
   const tone = TONES[type] || TONES.info;
   const box = toastStack();
-  while (box.children.length >= 3) box.firstElementChild.remove();
+  while (box.children.length >= 3) box.firstElementChild._dismiss ? box.firstElementChild._dismiss() : box.firstElementChild.remove();
   const el = document.createElement('div');
   el.className = `toast ${type}`;
   el.setAttribute('role', tone.role);
@@ -77,6 +77,7 @@ export function notify(text, { type = 'success', action, duration } = {}) {
   let left = duration ?? (action ? Math.max(tone.duration, 5000) : tone.duration);
   let started;
   const remove = () => { clearTimeout(timer); el.remove(); };
+  el._dismiss = remove;
   const startTimer = () => { started = Date.now(); timer = setTimeout(remove, left); };
   const pause = () => { clearTimeout(timer); left -= Date.now() - started; };
   el.addEventListener('pointerenter', pause);
@@ -128,9 +129,10 @@ export function showCopySheet(title, value) {
     <span class="confirm-icon primary" aria-hidden="true">${icon('link')}</span>
     <h2 id="confirm-title">${esc(title)}</h2>
     <p id="confirm-body">Mantén presionado el enlace para copiarlo.</p>
-    <input readonly value="${esc(value)}" aria-label="Enlace" onfocus="this.select()">
+    <input readonly value="${esc(value)}" aria-label="Enlace">
     <div class="confirm-actions"><button type="submit" class="btn primary" value="ok" autofocus>Listo</button></div>
   </form>`;
+  sheet.querySelector('input')?.addEventListener('focus', (e) => e.currentTarget.select());
   sheet.showModal();
   riseSheet(sheet);
 }
@@ -151,7 +153,7 @@ export function watchConnection(onBack) {
     const text = banner.querySelector('span');
     try { await onBack(); banner.hidden = true; } catch {
       // Sigue sin conexión: se dice en el mismo aviso para que el toque no parezca ignorado
-      text.textContent = 'Todavía sin conexión. Lo intentaremos de nuevo cuando vuelvas.';
+      text.textContent = 'Todavía sin conexión. Necesitas internet para actualizar tus datos.';
       setTimeout(() => { text.textContent = T.offlineBanner; }, 3000);
     } finally { button.disabled = false; }
   });

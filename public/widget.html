@@ -10,65 +10,10 @@
   <link rel="icon" href="/bolsillo-logo-192.png" type="image/png">
   <link rel="stylesheet" href="/vendor/open-props.css">
   <link rel="stylesheet" href="/styles.css">
-  <script>try { const t = localStorage.getItem('tema'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch {}</script>
+  <script src="/theme-init.js"></script>
 </head>
 <body>
   <main class="widget-page" id="w" aria-busy="true"><span class="sk sk-hero"></span><span class="sk sk-row"></span><span class="sk sk-row"></span></main>
-  <script type="module">
-    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-    const ZERO = new Set(['COP', 'CLP', 'ARS', 'JPY', 'PYG']);
-    let S;
-    const money = (n) => new Intl.NumberFormat('es-CO', { style: 'currency', currency: S.settings.baseCurrency, maximumFractionDigits: ZERO.has(S.settings.baseCurrency) ? 0 : 2 }).format(n);
-    const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(async (r) => { const j = await r.json(); if (!r.ok) throw new Error(j.error); return j; });
-
-    async function load(note = '') {
-      const response = await fetch('/api/state');
-      if (response.status === 401) {
-        document.getElementById('w').innerHTML = '<section class="card"><p><a href="/">Entra a Bolsillo</a> para ver el widget.</p></section>';
-        return;
-      }
-      if (!response.ok) throw new Error('No pudimos cargar el resumen. Inténtalo de nuevo en unos segundos.');
-      S = await response.json();
-      const d = new Date();
-      const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-      const tx = S.transactions.filter((t) => t.date.startsWith(ym));
-      const sum = (a) => a.reduce((s, t) => s + t.amountBase, 0);
-      const exp = tx.filter((t) => t.type === 'expense');
-      const inc = sum(tx.filter((t) => t.type === 'income'));
-      const by = {};
-      exp.forEach((t) => { by[t.category] = (by[t.category] || 0) + t.amountBase; });
-      const top = Object.entries(by).sort((a, b) => b[1] - a[1]).slice(0, 3);
-      const max = top[0]?.[1] || 1;
-      document.getElementById('w').innerHTML = `
-        <section class="hero">
-          <div class="row between"><span class="label">Balance de ${d.toLocaleDateString('es', { month: 'long', year: 'numeric' })}</span><a class="small" href="/" style="color:var(--hero-in)">Abrir Bolsillo</a></div>
-          <div class="value num ${inc - sum(exp) < 0 ? 'neg' : ''}">${money(inc - sum(exp))}</div>
-          <div class="flows"><span class="in num"><small>Ingresos</small>+ ${money(inc)}</span><span class="out num"><small>Gastos</small>− ${money(sum(exp))}</span></div>
-        </section>
-        <section class="card"><h2 style="margin-bottom:10px">Dónde más gastaste</h2>
-          ${top.length ? `<div class="hbars">${top.map(([c, v]) => `<div class="hbar" style="cursor:default"><span class="name">${esc(c)}</span><span class="track"><span class="fill" style="--pct:${(v / max) * 100}%"></span></span><span class="val num">${money(v)}</span></div>`).join('')}</div>` : '<p class="muted small">Aún no hay gastos este mes.</p>'}
-        </section>
-        <form class="card" id="quick">
-          <h2 style="margin-bottom:10px">Registro rápido</h2>
-          <div class="quick-row"><input name="text" placeholder="almuerzo 20 mil" aria-label="Movimiento" required autocomplete="off"><button class="btn primary">Guardar</button></div>
-          <p class="small" style="margin-top:8px" id="note" role="status">${esc(note)}</p>
-        </form>`;
-      document.getElementById('quick').addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const text = new FormData(e.target).get('text');
-        try {
-          const { items } = await post('/api/parse', { text });
-          if (!items.length) { document.getElementById('note').textContent = 'No encontré un monto. Prueba con «almuerzo 20 mil».'; return; }
-          const { saved } = await post('/api/transactions', { items });
-          load(`Guardado: ${saved.map((t) => t.description).join(', ')}. Puedes deshacerlo desde Bolsillo.`);
-        } catch (err) { document.getElementById('note').textContent = navigator.onLine ? err.message : 'Sin conexión. Revisa tu internet e inténtalo de nuevo.'; }
-      });
-    }
-    load().catch((err) => {
-      document.getElementById('w').innerHTML = `<section class="card"><p>${esc(navigator.onLine ? err.message : 'Sin conexión. Reintentaremos cuando vuelvas.')}</p>
-        <button class="btn primary" style="margin-top:12px" onclick="location.reload()">Reintentar</button></section>`;
-    });
-    addEventListener('online', () => location.reload());
-  </script>
+  <script type="module" src="/widget.js"></script>
 </body>
 </html>

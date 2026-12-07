@@ -1,6 +1,6 @@
-# Bolsillo
+# Bolsillo Financiero
 
-App de finanzas personales con registro por voz y texto natural, IA opcional con OpenAI o Gemini, presupuestos, recurrentes, listas compartidas y automatizaciones.
+App de finanzas personales (**Bolsillo**) con registro por voz y texto natural, IA opcional con OpenAI o Gemini, planes (límites y metas), recurrentes, listas compartidas y automatizaciones.
 
 ## Cómo iniciarla
 
@@ -16,17 +16,46 @@ npm start
 
 Abre <http://localhost:3000>. En modo local los datos se guardan en `data/db.json`.
 
-En **Ajustes → Datos** puedes descargar un respaldo JSON con tus movimientos, presupuestos, recurrentes, listas y preferencias. El respaldo no incluye el token de automatizaciones. Los datos de ejemplo solo pueden cargarse con un historial vacío.
+En **Más → Ajustes → Datos** puedes descargar un respaldo JSON con tus movimientos, cuentas, planes, presupuestos, recurrentes, listas y preferencias. El respaldo no incluye el token de automatizaciones. Los datos de ejemplo solo pueden cargarse con un historial vacío.
 
-## Guardar todo en Firebase
+## Guardar todo en Supabase
 
-1. En [Firebase Console](https://console.firebase.google.com/), abre un proyecto dedicado a Finanzas y crea una **Realtime Database** en modo bloqueado. En **Reglas**, publica el contenido de `database.rules.json` para bloquear el acceso directo desde el navegador.
+Con `DATA_BACKEND=supabase` los datos viven en Supabase Postgres y el inicio de sesión usa Supabase Auth. El historial completo se guarda en una fila de la tabla `finanzas_state`; una columna `version` impide que dos servidores se pisen los cambios.
+
+1. En [Supabase](https://supabase.com/dashboard) crea un proyecto dedicado a Bolsillo.
+2. En **SQL Editor**, ejecuta el contenido de `supabase/schema.sql`. Crea la tabla con RLS activo y sin políticas: las claves públicas no pueden leerla.
+3. En **Authentication → Sign In / Providers**, deja activo **Email** y desactiva **Allow new users to sign up**. En **Authentication → Users → Add user**, crea tu cuenta con correo y contraseña (marca *Auto Confirm User*) y copia su **UID**.
+4. En **Project Settings → API Keys**, copia la clave pública (`sb_publishable_…`, o la antigua `anon`) y la clave secreta (`sb_secret_…`, o la antigua `service_role`). La URL del proyecto está en **Project Settings → Data API**.
+5. En `.env` pon `DATA_BACKEND=supabase` y completa `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` (secreta), `SUPABASE_ANON_KEY` (pública) y `SUPABASE_OWNER_ID` (el UID). La clave secreta da acceso total a la base: déjala solo en el servidor.
+6. **Copia tus datos** antes del primer arranque con Supabase. Con las variables `FIREBASE_*` todavía en el `.env`:
+
+   ```bash
+   npm run migrar:supabase
+   ```
+
+   El script lee Firebase sin modificarlo, escribe en Supabase y comprueba que Supabase devuelve exactamente los mismos datos, incluido el token de automatizaciones. Se niega a sobrescribir una fila existente salvo con `--reemplazar`. También acepta un archivo: `npm run migrar:supabase -- --desde respaldo.json` (un respaldo descargado de la app no trae el token: genera uno nuevo después).
+7. Reinicia con `npm start` e inicia sesión con la cuenta de Supabase. Cuando todo esté verificado, puedes quitar las variables `FIREBASE_*`.
+
+La sesión se renueva sola durante un año desde la última renovación. **Cerrar sesión** revoca las sesiones en todos los dispositivos. Para el desarrollo local usa `DATA_BACKEND=local` o un proyecto de Supabase distinto al de producción.
+
+### Usar conectores de IA (Claude, ChatGPT, Antigravity) con Supabase
+
+Si ejecutas `supabase/schema.sql` en **SQL Editor**, tu proyecto queda preparado para conectar el **MCP / conector oficial de Supabase** en **Claude**, **ChatGPT** o **Antigravity**:
+
+- **Lectura clara:** vistas `bolsillo_resumen`, `bolsillo_cuentas`, `bolsillo_movimientos`, `bolsillo_transferencias`, `bolsillo_planes` y `bolsillo_recurrentes`.
+- **Escritura contable segura:** funciones `bolsillo_registrar_movimiento`, `bolsillo_transferir`, `bolsillo_eliminar_movimiento` y `bolsillo_ajustar_saldo` que insertan el movimiento y ajustan `accounts[].balance` en la misma transacción.
+- **Edición libre de cualquier sección:** si la IA actualiza directamente `finanzas_state.payload` (planes, presupuestos, categorías, listas, recurrentes), el trigger `finanzas_state_guard` valida el formato e incrementa `version` automáticamente.
+- **Refresco en vivo:** el servidor verifica `version` en caliente y la interfaz recarga sola al volver a la pestaña/ventana de Bolsillo sin reiniciar el servidor.
+
+## Modo anterior: Firebase
+
+1. En [Firebase Console](https://console.firebase.google.com/), abre un proyecto dedicado a Bolsillo Financiero y crea una **Realtime Database** en modo bloqueado. En **Reglas**, publica el contenido de `database.rules.json` para bloquear el acceso directo desde el navegador.
 2. En **Authentication → Sign-in method**, habilita **Correo electrónico/contraseña**. En **Users**, crea la cuenta propietaria y copia su **UID**. No hay registro público en la app.
 3. En **Configuración del proyecto → General**, copia el **ID del proyecto** y la **clave de API web** de Firebase (también aparece como `apiKey` en la configuración de una app web). Copia la URL exacta de la instancia de Realtime Database desde la consola.
 4. Copia `.env.example` a `.env`, pon `DATA_BACKEND=firebase` y completa `FIREBASE_PROJECT_ID`, `FIREBASE_DATABASE_URL`, `FIREBASE_OWNER_UID` y `FIREBASE_WEB_API_KEY`. En Google Cloud usa la identidad del servicio con permisos para leer y escribir en Realtime Database y administrar las sesiones de Firebase Auth. En tu PC usa una cuenta de servicio con esos permisos y configura `GOOGLE_APPLICATION_CREDENTIALS` con la ruta a su archivo JSON, guardado fuera del proyecto.
 5. Ejecuta `npm start`, abre <http://localhost:3000> e inicia sesión con la cuenta propietaria. Firebase es el único almacenamiento en este modo; un fallo de Firebase no cambia la app a la base local.
 
-En Android, abre la URL HTTPS del despliegue en Chrome e instala la app desde el menú. Inicia sesión con la cuenta propietaria al abrirla desde su icono por primera vez. La sesión se renueva automáticamente y se recuerda hasta un año desde la última renovación, sujeto a la configuración de cookies del dispositivo. Puedes salir desde **Ajustes → Datos → Cerrar sesión**. Al borrar los datos del sitio, cambiar de dispositivo o revocar la sesión en Firebase, tendrás que volver a entrar. Si restringes la clave web de Firebase por API, permite tanto **Identity Toolkit API** como **Token Service API**.
+En Android, abre la URL HTTPS del despliegue en Chrome e instala la app desde el menú. Inicia sesión con la cuenta propietaria al abrirla desde su icono por primera vez. La sesión se renueva automáticamente y se recuerda hasta un año desde la última renovación, sujeto a la configuración de cookies del dispositivo. Puedes salir desde **Más → Ajustes → Datos → Cerrar sesión**. Al borrar los datos del sitio, cambiar de dispositivo o revocar la sesión en Firebase, tendrás que volver a entrar. Si restringes la clave web de Firebase por API, permite tanto **Identity Toolkit API** como **Token Service API**.
 
 **Migrar o restaurar:** antes del primer arranque del destino, configura `FINANZAS_RESTORE_FILE` con la ruta a un respaldo JSON de la app o a tu `data/db.json` anterior. La app se detiene si el destino ya existe y deja intacto el archivo original. Después del primer arranque, retira `FINANZAS_RESTORE_FILE` de `.env` y verifica los datos en la interfaz. Si necesitas restaurar de nuevo, usa una instancia de Firebase vacía o un directorio local nuevo con `DATA_DIR`.
 
@@ -36,7 +65,7 @@ La integración está pensada para una app personal con un servidor Node activo:
 
 1. Sube a GitHub la rama con estos cambios, incluido `render.yaml`, `package-lock.json` y los iconos de `public/`. Mantén `.env`, el JSON de la cuenta de servicio y los respaldos fuera de Git.
 2. En el [panel de Render](https://dashboard.render.com/), elige **New → Blueprint**, conecta el repositorio, selecciona la rama y deja `render.yaml` como ruta del Blueprint. El archivo crea un **Web Service Free** con Node.js 24, `npm ci`, `npm start` y una comprobación de arranque en `/healthz`. [Guía de Blueprints](https://render.com/docs/infrastructure-as-code)
-3. Introduce estos cinco valores en el formulario de Render. Usa el mismo proyecto de Firebase que usa la app local para conservar tus datos.
+3. `render.yaml` ya usa Supabase: introduce `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `SUPABASE_ANON_KEY` y `SUPABASE_OWNER_ID` (ver «Guardar todo en Supabase»). Si sigues con el modo anterior de Firebase, cambia `DATA_BACKEND` a `firebase` e introduce estos cinco valores. Para desarrollar en local, no uses la misma base que producción.
 
    | Variable | Valor |
    | --- | --- |
@@ -51,8 +80,8 @@ La integración está pensada para una app personal con un servidor Node activo:
    Si el servidor rechaza el JSON pegado en la variable, abre **Environment → Secret Files** y guarda el contenido del archivo original como `firebase-service-account.json`. Configura `GOOGLE_APPLICATION_CREDENTIALS=/etc/secrets/firebase-service-account.json` en **Environment Variables**. El servidor da prioridad al archivo cuando esa variable está configurada. En despliegues anteriores a este cambio, elimina además `FIREBASE_SERVICE_ACCOUNT_JSON` del servicio y de cualquier grupo de variables vinculado antes de volver a desplegar.
 
 4. Pulsa **Deploy Blueprint**. Cuando el servicio esté activo, abre la URL HTTPS `onrender.com` que muestra Render. El servidor obtiene esa URL y el puerto de Render automáticamente. El primer arranque lee la base de Firebase y la pantalla principal pide la cuenta propietaria. En una ventana privada, abrir `/api/state` directamente debe responder con HTTP 401. Si el servicio no arranca, revisa **Logs** y los valores de Firebase.
-5. Para habilitar el asistente de Gemini, agrega `AI_PROVIDER=gemini` y `GEMINI_API_KEY` en **Environment** del servicio. Si tu `.env` local define `GEMINI_MODEL`, copia ese valor también. Guarda los cambios y deja que Render vuelva a desplegar.
-6. En Android, abre la URL de Render en Chrome. Toca **⋮ → Instalar aplicación** o **Instalar y crear acceso directo → Instalar**, según la versión de Chrome. Abre **Finanzas** desde su icono e inicia sesión con tu cuenta propietaria. Cierra y vuelve a abrir la app para comprobar que conserva la sesión. [Instalar apps web en Android](https://support.google.com/chrome/answer/9658361?co=GENIE.Platform%3DAndroid&hl=es)
+5. Para habilitar el asistente de Gemini, agrega `AI_PROVIDER=gemini` y `GEMINI_API_KEY` en **Environment** del servicio. Si tu `.env` local define `GEMINI_MODEL`, copia ese valor también. Configura `TZ=America/Bogota` (o tu zona horaria IANA) para que fechas relativas como «hoy»/«ayer» y los recurrentes coincidan con tu hora local. Guarda los cambios y deja que Render vuelva a desplegar.
+6. En Android, abre la URL de Render en Chrome. Toca **⋮ → Instalar aplicación** o **Instalar y crear acceso directo → Instalar**, según la versión de Chrome. Abre **Bolsillo** desde su icono e inicia sesión con tu cuenta propietaria. Cierra y vuelve a abrir la app para comprobar que conserva la sesión. [Instalar apps web en Android](https://support.google.com/chrome/answer/9658361?co=GENIE.Platform%3DAndroid&hl=es)
 
 Render Free entra en reposo tras 15 minutos sin tráfico. La siguiente petición puede tardar alrededor de un minuto. Los datos guardados siguen en Firebase y los movimientos recurrentes pendientes se procesan cuando cargas el inicio. Una vez que uses Render, utiliza su URL también en el PC para trabajar con la misma instancia del servidor. [Límites de Render Free](https://render.com/docs/free)
 
@@ -60,22 +89,21 @@ Render Free entra en reposo tras 15 minutos sin tráfico. La siguiente petición
 
 | Funcionalidad | Dónde |
 |---|---|
-| Registro por voz | Inicio → **Dictar** (Chrome, Edge o Safari) |
-| Texto natural, varios gastos en un mensaje | Inicio → escribe «ayer 25 mil en almuerzo y 12 mil en taxi» |
+| Registro por voz | Botón **+ Registrar** → **Dictar** (Chrome, Edge o Safari) |
+| Texto natural, varios gastos en un mensaje | **+ Registrar** → escribe «ayer 25 mil en almuerzo y 12 mil en taxi» |
 | Categorías, fechas, montos y monedas automáticos | Se detectan al analizar; puedes corregirlos antes de guardar |
-| Gráficos de gastos e ingresos | Inicio (por categoría y tendencia de 6 meses) |
-| Presupuestos por categoría | Presupuestos |
-| Transacciones recurrentes | Recurrentes (diaria, semanal, mensual, anual) |
-| Consultas y reportes | Asistente |
-| Cuentas con saldo y transferencias | Inicio → **Mis cuentas**; se administran en Ajustes → Cuentas |
-| Categorías personalizadas | Ajustes → Categorías |
-| Presupuestos, gráficos y próximos cobros | Resumen |
-| Listas compartidas y división de gastos | Listas (saldos y pagos sugeridos; enlace para compartir) |
-| Etiquetas y búsqueda | Escribe `#etiqueta` al registrar; filtra en Movimientos |
-| Importar y exportar CSV | Ajustes → Datos |
-| Conversión de monedas | Automática al registrar («10 usd en spotify»); conversor en Ajustes |
-| Modo oscuro | Ajustes → Apariencia (automático, claro, oscuro) |
-| Widgets | Ajustes → Widgets del inicio, y la vista compacta `/widget.html` |
+| Gráficos de gastos e ingresos | **Resumen** (por categoría, tendencia de 6 meses y próximos cobros) |
+| Límites de gasto y metas de ahorro | **Plan** |
+| Transacciones recurrentes | **Plan → Recurrentes** (diaria, semanal, mensual, anual) |
+| Consultas y reportes | **Más → Asistente** |
+| Cuentas con saldo y transferencias | **Inicio → Mis cuentas**; se administran en **Más → Ajustes → Cuentas y tarjetas** |
+| Categorías personalizadas | **Más → Ajustes → Categorías** |
+| Listas compartidas y división de gastos | **Más → Listas compartidas** (saldos y pagos sugeridos; enlace para compartir) |
+| Etiquetas y búsqueda | Escribe `#etiqueta` al registrar; filtra en **Movimientos** |
+| Importar y exportar CSV | **Más → Ajustes → Datos** |
+| Conversión de monedas | Automática al registrar («10 usd en spotify»); conversor en **Más → Ajustes → Moneda** |
+| Modo oscuro | **Más → Ajustes → Perfil y apariencia** (automático, claro, oscuro) |
+| Widgets | **Más → Ajustes → Perfil y apariencia**, y la vista compacta `/widget.html` |
 | WhatsApp, Android, Apple Shortcuts | Ver «Automatizaciones» abajo |
 
 ## Activar la IA (opcional)
@@ -100,11 +128,17 @@ GEMINI_API_KEY=pega_tu_clave_aqui
 GEMINI_MODEL=gemini-3.6-flash
 ```
 
-Reinicia con `npm start`, abre **Asistente** y prueba con «¿Cuánto gasté este mes?». El chat espera al proveedor y reintenta los fallos temporales. Si el proveedor no puede responder, el chat muestra el problema. Usa `AI_PROVIDER=local` para mantener el análisis y las consultas en el equipo.
+Reinicia con `npm start`, abre **Más → Asistente** y prueba con «¿Cuánto gasté este mes?». El chat espera al proveedor y reintenta los fallos temporales. Si el proveedor no puede responder, el chat muestra el problema. Usa `AI_PROVIDER=local` para mantener el análisis y las consultas en el equipo.
 
-Al activar un proveedor, el texto que analices se envía a su API. Para responder en el chat, también recibe hasta 12 mensajes previos, totales mensuales, hasta 3.000 movimientos recientes, límites de presupuesto y datos de recurrentes y listas compartidas.
+Al activar un proveedor, el texto que analices se envía a su API. Para responder en el chat, también recibe hasta 12 mensajes previos y un resumen ya calculado: saldos de cuentas, estado de las tarjetas de crédito (deuda, cupo, extracto y próximos pagos), avance de límites y metas, totales del mes y de los últimos 12 meses, recurrentes activos y los 25 movimientos más recientes. Si necesita más detalle, el modelo lo pide con herramientas de consulta (buscar movimientos, totales agrupados, comparar períodos, estado de tarjetas, planes, transferencias, recurrentes, proyección del mes y listas compartidas) y el servidor le devuelve solo el resultado de cada consulta.
+
+El asistente también puede **proponer cambios**: gastos e ingresos, compras a cuotas, transferencias y bolsillos nuevos, abonos a tarjetas, recurrentes, límites, metas y aportes, extractos, y corregir o eliminar movimientos. Nada se guarda hasta pulsar **Confirmar**; si uno de los cambios ya no se puede aplicar, no se guarda ninguno.
+
+`OPENAI_BASE_URL` y `GEMINI_BASE_URL` son opcionales: permiten apuntar a un proxy compatible (por defecto se usan las API oficiales).
 
 El chat puede preparar gastos, cambios de límites mensuales y pagos recurrentes con fecha inicial desde hoy. Revisa la propuesta y pulsa **Confirmar** para guardarla o **Descartar** para cancelarla. Una propuesta dura 15 minutos y solo puede aplicarse una vez.
+
+En **Plan → Recurrentes**, abre un recordatorio para editarlo, pausarlo o eliminarlo y consultar sus movimientos. A partir de la fecha programada, pulsa **Marcar como pagado** o **Marcar como recibido** para registrar el movimiento con la fecha de hoy y avanzar una ocurrencia. Los movimientos registrados se conservan al eliminar el recordatorio.
 
 ## Usarla desde el teléfono
 
@@ -150,18 +184,18 @@ Con `source: notificacion` se ignoran los mensajes sin movimiento de dinero (có
 Usa la API oficial de WhatsApp Cloud (Meta), que necesita una cuenta de desarrollador y una URL pública HTTPS para el servidor.
 
 1. En <https://developers.facebook.com> crea una app y agrega el producto **WhatsApp**.
-2. En `.env` define `WHATSAPP_TOKEN` (token de acceso), `WHATSAPP_PHONE_ID` (identificador del número), `WHATSAPP_APP_SECRET` (valida la firma de cada mensaje) y `WHATSAPP_ALLOWED_NUMBERS` (tu número con indicativo, p. ej. `573001234567`, para que nadie más registre gastos).
-3. Configura el webhook: URL `https://TU-DOMINIO/webhook/whatsapp`, token de verificación = tu token secreto de Ajustes, y suscríbete al campo `messages`.
+2. En `.env` define `WHATSAPP_TOKEN` (token de acceso), `WHATSAPP_PHONE_ID` (identificador del número), `WHATSAPP_APP_SECRET` (valida la firma de cada mensaje), `WHATSAPP_VERIFY_TOKEN` (token propio para verificar el webhook; si se omite usa el token de Ajustes) y `WHATSAPP_ALLOWED_NUMBERS` (tu número con indicativo, p. ej. `573001234567`, para que nadie más registre gastos).
+3. Configura el webhook: URL `https://TU-DOMINIO/webhook/whatsapp`, token de verificación = `WHATSAPP_VERIFY_TOKEN` (o tu token secreto de **Más → Ajustes → Automatizaciones**), y suscríbete al campo `messages`.
 4. Escribe al número: «almuerzo 20 mil y taxi 12 mil» registra dos gastos y responde con el resumen. Un mensaje que empieza con `?` es una consulta: «? cuánto gasté este mes».
 
 ## Cuentas y transferencias
 
-Cada cuenta (banco, billetera, tarjeta, efectivo o bolsillo) guarda su saldo actual. La app crea **Efectivo** como cuenta predeterminada y puedes cambiarla en **Ajustes → Cuentas**.
+Cada cuenta (banco, billetera, tarjeta, efectivo o bolsillo) guarda su saldo actual. La app crea **Efectivo** como cuenta predeterminada y puedes cambiarla en **Más → Ajustes → Cuentas y tarjetas**.
 
 - **Gastos e ingresos:** menciona la cuenta al registrar («almuerzo 20 mil con Nequi») o elígela antes de guardar. Si no indicas ninguna se usa la predeterminada; un gasto descuenta del saldo y un ingreso lo suma. Editar o borrar el movimiento revierte ese efecto.
 - **Sin cuenta:** al editar un movimiento puedes elegir «Sin cuenta». Los movimientos anteriores a esta función, y los de una cuenta eliminada, quedan sin cuenta y no cambian ningún saldo.
 - **Transferencias:** «pasé 50 mil de Bancolombia a Nequi» mueve saldo entre dos cuentas sin contarse como gasto ni ingreso, también desde WhatsApp, Atajos y el widget. Un envío a una persona («le transferí 50 mil a Juan») es un gasto.
-- **Bolsillos:** «pasé 100 mil al bolsillo viaje» propone crear ese bolsillo como cuenta nueva al confirmar en la app. Las automatizaciones solo transfieren entre cuentas que ya existen.
+- **Bolsillos:** «pasé 100 mil al bolsillo viaje» crea ese bolsillo automáticamente como cuenta nueva al confirmar en la app o al enviarlo desde automatizaciones (WhatsApp, Atajos o notificaciones).
 - **Corregir un saldo:** edita la cuenta y escribe el saldo real.
 
 ## Tarjetas de crédito
@@ -183,17 +217,32 @@ En **Ajustes → Categorías** agregas categorías de gasto o ingreso. Al elimin
 
 ## CSV
 
-- **Exportar** genera las columnas `fecha, tipo, descripcion, categoria, monto, moneda, monto_base, etiquetas, origen, cuenta`.
+- **Exportar** genera las columnas `fecha, tipo, descripcion, categoria, monto, moneda, monto_base, etiquetas, origen, cuenta, cuotas, id_movimiento, compra_original`.
 - **Importar** acepta separador `,` o `;` y reconoce encabezados comunes (`fecha`, `descripcion`/`concepto`, `monto`/`valor`/`importe`, `tipo`, `categoria`, `moneda`, `etiquetas`, `cuenta`). Solo el monto es obligatorio. Una fila con `cuenta` se asigna a la cuenta con ese nombre y ajusta su saldo; sin esa columna queda sin cuenta. Si no hay columna `tipo` y existen montos negativos, los negativos son gastos y los positivos ingresos; si no, todo se toma como gasto. La categoría que falte se asigna automáticamente.
 - Antes de importar, la app indica cuántas filas nuevas guardará y cuántos posibles duplicados omitirá. Compara fecha, tipo, monto, moneda y descripción. Conserva repeticiones dentro del archivo que todavía no estén registradas.
 
 ## Estructura
 
 ```
-server.js          API, webhooks y archivos estáticos (sin framework)
-lib/parser.js      Analizador local de texto en español
-lib/ai.js          Integración con OpenAI y Gemini, analizador y asistente local
-lib/storage.js     Persistencia local y Firebase Realtime Database
-public/            Interfaz web (PWA) y widget
-test/              Pruebas del analizador, la API y el almacenamiento: npm test
+server.js              Arranque, dominio contable, router HTTP y webhooks (sin framework)
+lib/parser.js          Analizador local de texto en español
+lib/ai.js              Integración con OpenAI y Gemini, analizador y asistente local
+lib/credit.js          Cálculo de cortes, cuotas, extractos y cupo de tarjetas de crédito
+lib/storage.js         Persistencia atómica local, Supabase (fila con versión) y Firebase Realtime Database
+lib/backends.js        Configuración de los backends en la nube (Supabase y Firebase)
+lib/supabase-session.js Sesión propietaria con Supabase Auth (JWT verificado con JWKS, renovación y cierre)
+lib/session.js         Sesión propietaria con Firebase Auth (modo anterior)
+lib/security.js        Cabeceras HTTP, CSRF, origen, lectura acotada, rate limiting e IP proxy
+lib/rates.js           Caché de tasas de cambio, conversión y formato monetario
+lib/csv.js             Exportación/importación CSV y protección contra inyección de fórmulas
+lib/whatsapp.js        Verificación, firma HMAC, deduplicación y respuestas de WhatsApp
+lib/chat-drafts.js     Almacén LRU/TTL de borradores propuestos por el asistente
+lib/assistant-tools.js Resumen exacto y herramientas de consulta del asistente
+lib/assistant-ops.js   Cambios que el asistente puede proponer y su validación
+lib/demo.js            Generador de datos de ejemplo coherentes
+supabase/schema.sql    Tabla de Supabase para el historial (RLS activo, sin políticas)
+scripts/migrar-a-supabase.mjs Copia el historial de Firebase o de un archivo a Supabase y lo verifica
+public/plan-periods.js Módulo compartido entre servidor y cliente para períodos de planes
+public/                Interfaz web (PWA) y widget
+test/                  Pruebas unitarias, de integración y E2E: npm test
 ```
